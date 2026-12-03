@@ -8,6 +8,7 @@ import {
   storeGetAll,
   storeSet,
   taskStatus,
+  updaterCheck,
 } from "./lib/ipc";
 import { AdbKeyModal } from "./components/AdbKeyModal";
 import { ApiSettingsView } from "./components/ApiSettingsView";
@@ -17,6 +18,7 @@ import { NetworkProxyView } from "./components/NetworkProxyView";
 import { PhrasesView } from "./components/PhrasesView";
 import { Sidebar } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
+import { UpdateModal } from "./components/UpdateModal";
 import { WallView } from "./components/WallView";
 import {
   DEFAULT_AI_CONFIG,
@@ -36,6 +38,7 @@ import {
   type SavedRegion,
   type ScheduledTask,
   type TaskLogEntry,
+  type UpdateInfo,
   type WifiPreset,
   type WsInfo,
 } from "./types";
@@ -78,6 +81,8 @@ export const App: React.FC = () => {
   const [taskLogs, setTaskLogs] = useState<TaskLogEntry[]>([]);
   const [clipboardLogs, setClipboardLogs] = useState<ClipboardLog[]>([]);
   const [keyModalOpen, setKeyModalOpen] = useState<boolean>(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [toast, setToast] = useState<{ msg: string; level: "info" | "ok" | "error" } | null>(null);
 
   const settingsRef = useRef(settings);
@@ -158,9 +163,58 @@ export const App: React.FC = () => {
 
       unlisteners.push(
         await listenEvent<DeviceInfo[]>("devices", (list) => {
-          setDevices(list);
-          const onlineSet = new Set(list.filter((d) => d.state === "device").map((d) => d.serial));
-          setSelectedSerials((prev) => new Set(Array.from(prev).filter((s) => onlineSet.has(s))));
+          setDevices((prevDevices) => {
+            // Migrate focusedSerial & selectedSerials seamlessly if a physical device switched USB <-> Wi-Fi
+            const oldBySerial = new Map(prevDevices.map((d) => [d.serial, d]));
+            const newByHw = new Map(list.map((d) => [d.hardwareSerial || d.serial, d]));
+            const onlineSet = new Set(list.filter((d) => d.state === "device").map((d) => d.serial));
+
+            setSelectedSerials((prevSel) => {
+              const next = new Set<string>();
+              for (const s of prevSel) {
+                if (onlineSet.has(s)) {
+                  next.add(s);
+                } else {
+                  const oldDev = oldBySerial.get(s);
+                  const migrated = oldDev && newByHw.get(oldDev.hardwareSerial || oldDev.serial);
+                  if (migrated && migrated.state === "device") {
+                    next.add(migrated.serial);
+                  }
+                }
+              }
+              return next;
+            });
+
+            setFocusedSerial((prevFocus) => {
+              if (!prevFocus) return null;
+              if (onlineSet.has(prevFocus)) return prevFocus;
+              const oldDev = oldBySerial.get(prevFocus);
+              const migrated = oldDev && newByHw.get(oldDev.hardwareSerial || oldDev.serial);
+              if (migrated && migrated.state === "device") return migrated.serial;
+              return prevFocus;
+            });
+
+            return list;
+          });
+        })
+      );
+
+      unlisteners.push(
+        await listenEvent<{
+          hardwareSerial: string;
+          fromSerial: string;
+          toSerial: string;
+          reason: string;
+        }>("device-failover", (ev) => {
+          showToast(`${ev.reason} (${ev.fromSerial} → ${ev.toSerial})`, "info");
+          setFocusedSerial((cur) => (cur === ev.fromSerial ? ev.toSerial : cur));
+          setSelectedSerials((prev) => {
+            if (!prev.has(ev.fromSerial)) return prev;
+            const next = new Set(prev);
+            next.delete(ev.fromSerial);
+            next.add(ev.toSerial);
+            return next;
+          });
         })
       );
 
@@ -211,7 +265,25 @@ export const App: React.FC = () => {
       active = false;
       unlisteners.forEach((u) => u());
     };
-  }, []);
+  }, [showToast]);
+
+  // Automatic update check on startup
+  useEffect(() => {
+    const timer = window.setTimeout(async () => {
+      if (settingsRef.current.autoCheckUpdate === false) return;
+      try {
+        const info = await updaterCheck();
+        setUpdateInfo(info);
+        if (info.hasUpdate) {
+          setUpdateModalOpen(true);
+          showToast(`发现新版本 v${info.latestVersion}，点击可一键更新`, "ok");
+        }
+      } catch {
+        // silent on offline startup
+      }
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [showToast]);
 
   const startMirror = useCallback(
     async (serials: string[], profile: MirrorProfile, overrideQuality?: QualityPreset) => {
@@ -372,17 +444,49 @@ export const App: React.FC = () => {
     [showToast]
   );
 
-  const handleEnableWifi = useCallback(
-    async (serial: string) => {
-      showToast(`正在为 ${serial} 开启 Wi-Fi ADB...`, "info");
+  const handleSwitchToWifi = useCallback(
+    async (serials: string[]) => {
+      if (serials.length === 0) return;
+      showToast(`正在将 ${serials.length} 台设备切换为 Wi-Fi ADB...`, "info");
       try {
-        await apiCall({ action: "Tcpip", devices: [serial], port: 5555 });
-        showToast(`${serial} 已尝试切换为无线 Wi-Fi ADB`, "ok");
+        const res = await apiCall<Record<string, { ok: boolean; data?: { address?: string }; error?: string }>>({
+          action: "SwitchToWifi",
+          devices: serials,
+          port: 5555,
+        });
+        const entries = Object.values(res || {});
+        const okCount = entries.filter((r) => r.ok).length;
+        const failErr = entries.find((r) => !r.ok)?.error;
+        if (okCount === serials.length) {
+          showToast(`已成功切换 ${okCount} 台设备为 Wi-Fi ADB（断网将自动切回 USB）`, "ok");
+        } else if (okCount > 0) {
+          showToast(`部分切换成功（${okCount}/${serials.length}），失败原因：${failErr || "未连 Wi-Fi"}`, "info");
+        } else {
+          showToast(`转 Wi-Fi 失败：${failErr || "请先确认手机已连接同局域网 Wi-Fi"}`, "error");
+        }
       } catch (e) {
-        showToast(`转无线失败: ${String(e)}`, "error");
+        showToast(`转 Wi-Fi 失败: ${String(e)}`, "error");
       }
     },
     [showToast]
+  );
+
+  const handleSwitchToUsb = useCallback(
+    async (serials: string[]) => {
+      if (serials.length === 0) return;
+      try {
+        await apiCall({ action: "SwitchToUsb", devices: serials, disconnectWifi: false });
+        showToast(`已将 ${serials.length} 台设备切回 USB 通道`, "ok");
+      } catch (e) {
+        showToast(`切回 USB 失败: ${String(e)}`, "error");
+      }
+    },
+    [showToast]
+  );
+
+  const handleEnableWifi = useCallback(
+    (serial: string) => handleSwitchToWifi([serial]),
+    [handleSwitchToWifi]
   );
 
   const handleSavePhrases = useCallback((next: PhraseGroup[]) => {
@@ -464,11 +568,18 @@ export const App: React.FC = () => {
 
         <div className="topbar-right">
           <button
+            className={`btn btn-sm ${updateInfo?.hasUpdate ? "btn-ok" : ""}`}
+            title="检查 GitHub 最新版本并一键下载安装"
+            onClick={() => setUpdateModalOpen(true)}
+          >
+            {updateInfo?.hasUpdate ? `⬆️ 新版 v${updateInfo.latestVersion}` : "⬆️ 更新"}
+          </button>
+          <button
             className={`btn btn-sm ${unauthorizedCount > 0 ? "btn-primary" : ""}`}
             title="导入主板机 ADB 密钥（adbkey / adbkey.pub）或管理多厂商共存密钥"
             onClick={() => setKeyModalOpen(true)}
           >
-            🔑 导入密钥{unauthorizedCount > 0 ? ` (${unauthorizedCount}未授权)` : ""}
+            🔑 密钥{unauthorizedCount > 0 ? ` (${unauthorizedCount})` : ""}
           </button>
           {syncControl && (
             <span className="pill sync">⚡ 群控同步中 ({selectedSerials.size}台)</span>
@@ -509,6 +620,7 @@ export const App: React.FC = () => {
           onDeleteGroup={handleDeleteGroup}
           onAssignToGroup={handleAssignToGroup}
           onEnableWifi={handleEnableWifi}
+          onSwitchToUsb={(s) => handleSwitchToUsb([s])}
           onOpenKeyModal={() => setKeyModalOpen(true)}
         />
 
@@ -535,6 +647,8 @@ export const App: React.FC = () => {
             onFocusDevice={handleFocusDevice}
             onStartMirror={startMirror}
             onStopMirror={stopMirror}
+            onSwitchToWifi={handleSwitchToWifi}
+            onSwitchToUsb={handleSwitchToUsb}
             onApplyQuality={handleApplyQuality}
             onUpdateSettings={handleUpdateSettings}
             onToast={showToast}
@@ -618,6 +732,16 @@ export const App: React.FC = () => {
         open={keyModalOpen}
         unauthorizedCount={unauthorizedCount}
         onClose={() => setKeyModalOpen(false)}
+        onToast={showToast}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        info={updateInfo}
+        autoCheckUpdate={settings.autoCheckUpdate !== false}
+        onInfoChange={setUpdateInfo}
+        onToggleAutoCheck={(v) => handleUpdateSettings({ autoCheckUpdate: v })}
+        onClose={() => setUpdateModalOpen(false)}
         onToast={showToast}
       />
 

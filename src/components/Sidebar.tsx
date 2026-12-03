@@ -18,6 +18,7 @@ interface SidebarProps {
   onDeleteGroup: (id: string) => void;
   onAssignToGroup: (groupId: string, serials: string[]) => void;
   onEnableWifi: (serial: string) => void;
+  onSwitchToUsb: (serial: string) => void;
   onOpenKeyModal: () => void;
 }
 
@@ -38,6 +39,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteGroup,
   onAssignToGroup,
   onEnableWifi,
+  onSwitchToUsb,
   onOpenKeyModal,
 }) => {
   const [search, setSearch] = useState("");
@@ -207,12 +209,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const focused = focusedSerial === d.serial;
             const ms = mirrorStates[d.serial];
             const online = d.state === "device";
-            const displayName = aliases[d.serial] || d.model || d.serial;
+            const aliasKey = d.hardwareSerial || d.serial;
+            const displayName = aliases[aliasKey] || aliases[d.serial] || d.model || d.serial;
             const isEditing = editingSerial === d.serial;
 
             return (
               <div
-                key={d.serial}
+                key={d.hardwareSerial || d.serial}
                 className={`device-row ${selected ? "selected" : ""} ${focused ? "focused" : ""}`}
                 onDoubleClick={() => online && onFocusDevice(d.serial)}
               >
@@ -247,12 +250,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         value={aliasDraft}
                         onChange={(e) => setAliasDraft(e.target.value)}
                         onBlur={() => {
-                          onRenameDevice(d.serial, aliasDraft.trim());
+                          onRenameDevice(aliasKey, aliasDraft.trim());
                           setEditingSerial(null);
                         }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
-                            onRenameDevice(d.serial, aliasDraft.trim());
+                            onRenameDevice(aliasKey, aliasDraft.trim());
                             setEditingSerial(null);
                           } else if (e.key === "Escape") {
                             setEditingSerial(null);
@@ -271,7 +274,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     )}
                   </div>
                   <div className="device-sub">
-                    <span className={`tag ${d.transport}`}>{d.transport.toUpperCase()}</span>
+                    <span className={`tag ${d.transport}`}>
+                      {d.transport.toUpperCase()}
+                      {d.dualConnected
+                        ? d.transport === "wifi"
+                          ? " · USB备援"
+                          : " · Wi-Fi就绪"
+                        : ""}
+                    </span>
                     {ms?.state === "running" && (
                       <span className={`tag ${ms.profile === "main" ? "main" : ""}`}>
                         {ms.profile === "main" ? "主控HD" : "投屏中"}
@@ -286,7 +296,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       className="btn btn-xs"
                       onClick={() => {
                         setEditingSerial(d.serial);
-                        setAliasDraft(aliases[d.serial] || "");
+                        setAliasDraft(aliases[aliasKey] || aliases[d.serial] || "");
                       }}
                     >
                       备注
@@ -299,10 +309,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {online && d.transport === "usb" && (
                       <button
                         className="btn btn-xs"
-                        title="切换为无线 Wi-Fi ADB"
+                        title="一键切换为无线 Wi-Fi ADB（断网自动切回 USB）"
                         onClick={() => onEnableWifi(d.serial)}
                       >
                         转Wi-Fi
+                      </button>
+                    )}
+                    {online && d.transport === "wifi" && d.usbSerial && (
+                      <button
+                        className="btn btn-xs"
+                        title="切换回 USB 通道"
+                        onClick={() => onSwitchToUsb(d.serial)}
+                      >
+                        切回USB
                       </button>
                     )}
                   </div>

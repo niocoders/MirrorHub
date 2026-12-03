@@ -11,6 +11,7 @@ import type {
   GeoSearchItem,
   StoreData,
   TaskLogEntry,
+  UpdateInfo,
   WsInfo,
 } from "../types";
 
@@ -197,6 +198,22 @@ export async function geoReverse(
   coordSystem: "gcj02" | "wgs84"
 ): Promise<string> {
   return invoke<string>("geo_reverse", { lat, lng, coordSystem });
+}
+
+export async function updaterCheck(): Promise<UpdateInfo> {
+  return invoke<UpdateInfo>("updater_check");
+}
+
+export async function updaterInstall(params: {
+  assetUrl: string;
+  assetName: string;
+  assetSize: number;
+}): Promise<string> {
+  return invoke<string>("updater_install", {
+    assetUrl: params.assetUrl,
+    assetName: params.assetName,
+    assetSize: params.assetSize,
+  });
 }
 
 export async function copyToHostClipboard(text: string): Promise<void> {

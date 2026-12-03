@@ -27,6 +27,8 @@ interface WallViewProps {
   onFocusDevice: (serial: string | null) => void;
   onStartMirror: (serials: string[], profile: MirrorProfile) => void;
   onStopMirror: (serials: string[]) => void;
+  onSwitchToWifi: (serials: string[]) => void;
+  onSwitchToUsb: (serials: string[]) => void;
   onApplyQuality: (profile: MirrorProfile, quality: QualityPreset) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onToast: (msg: string, level?: "info" | "ok" | "error") => void;
@@ -47,6 +49,8 @@ export const WallView: React.FC<WallViewProps> = ({
   onFocusDevice,
   onStartMirror,
   onStopMirror,
+  onSwitchToWifi,
+  onSwitchToUsb,
   onApplyQuality,
   onUpdateSettings,
   onToast,
@@ -142,6 +146,36 @@ export const WallView: React.FC<WallViewProps> = ({
           ■ 停止投屏
         </button>
 
+        <button
+          className="btn btn-sm btn-ok"
+          disabled={onlineDevices.filter((d) => d.transport === "usb").length === 0}
+          title="将勾选（或全部在线）USB 设备一键转为 Wi-Fi ADB；若 Wi-Fi 断开将自动切回 USB"
+          onClick={() => {
+            const usbTargets = (selectedOnline.length > 0 ? selectedOnline : onlineDevices.map((d) => d.serial))
+              .filter((s) => onlineDevices.find((d) => d.serial === s)?.transport === "usb");
+            if (usbTargets.length > 0) onSwitchToWifi(usbTargets);
+          }}
+        >
+          📶 一键转 Wi-Fi
+        </button>
+
+        {onlineDevices.some((d) => d.transport === "wifi" && d.usbSerial) && (
+          <button
+            className="btn btn-sm"
+            title="将已插线的 Wi-Fi 设备切回 USB 通道"
+            onClick={() => {
+              const wifiTargets = (selectedOnline.length > 0 ? selectedOnline : onlineDevices.map((d) => d.serial))
+                .filter((s) => {
+                  const dev = onlineDevices.find((d) => d.serial === s);
+                  return dev?.transport === "wifi" && !!dev.usbSerial;
+                });
+              if (wifiTargets.length > 0) onSwitchToUsb(wifiTargets);
+            }}
+          >
+            🔌 切回 USB
+          </button>
+        )}
+
         <div className="toolbar-sep" />
 
         <button
@@ -159,6 +193,19 @@ export const WallView: React.FC<WallViewProps> = ({
             onChange={(e) => onUpdateSettings({ directWallControl: e.target.checked })}
           />
           小窗直控
+        </label>
+
+        <label
+          className="row"
+          style={{ fontSize: 12, color: "var(--text-dim)", cursor: "pointer" }}
+          title="开启后：设备重启或重新上线自动重连并恢复投屏，Wi-Fi 断开自动切回 USB"
+        >
+          <input
+            type="checkbox"
+            checked={settings.autoReconnect !== false}
+            onChange={(e) => onUpdateSettings({ autoReconnect: e.target.checked })}
+          />
+          🔄 自动重连
         </label>
 
         <div className="toolbar-sep" />
@@ -252,7 +299,8 @@ export const WallView: React.FC<WallViewProps> = ({
                 const selected = selectedSerials.has(d.serial);
                 const focused = focusedSerial === d.serial;
                 const synced = syncControl && selected;
-                const name = aliases[d.serial] || d.model || d.serial;
+                const name =
+                  aliases[d.hardwareSerial || d.serial] || aliases[d.serial] || d.model || d.serial;
                 const tileTargets =
                   syncControl && selected && selectedOnline.length > 0
                     ? selectedOnline
@@ -260,7 +308,7 @@ export const WallView: React.FC<WallViewProps> = ({
 
                 return (
                   <div
-                    key={d.serial}
+                    key={d.hardwareSerial || d.serial}
                     className={`tile-card ${selected ? "selected" : ""} ${
                       synced ? "synced" : ""
                     } ${focused ? "focused" : ""}`}
@@ -275,6 +323,9 @@ export const WallView: React.FC<WallViewProps> = ({
                         />
                         <span className="mono" style={{ color: "var(--text-muted)", fontSize: 11 }}>
                           #{idx + 1}
+                        </span>
+                        <span className={`tag ${d.transport}`} style={{ flexShrink: 0 }}>
+                          {d.transport === "wifi" ? "Wi-Fi" : "USB"}
                         </span>
                         <span
                           style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}

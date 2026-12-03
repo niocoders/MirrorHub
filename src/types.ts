@@ -1,7 +1,12 @@
 export interface DeviceInfo {
   serial: string;
+  hardwareSerial?: string;
   state: string;
   transport: "usb" | "wifi" | string;
+  usbSerial?: string | null;
+  wifiSerial?: string | null;
+  dualConnected?: boolean;
+  wlanIp?: string;
   model: string;
   brand?: string;
   android?: string;
@@ -80,8 +85,31 @@ export interface AppSettings {
   wallColumns: number;
   autoClipboardSync: boolean;
   directWallControl: boolean;
+  autoReconnect?: boolean;
+  autoCheckUpdate?: boolean;
   masterWide?: boolean;
   qualityVersion?: number;
+}
+
+export interface UpdateInfo {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  notes: string;
+  releaseUrl: string;
+  publishedAt: string;
+  assetName?: string | null;
+  assetUrl?: string | null;
+  assetSize: number;
+}
+
+export interface UpdateProgress {
+  phase: "downloading" | "installing";
+  downloaded: number;
+  total: number;
+  percent: number;
+  message: string;
 }
 
 export interface WsInfo {
@@ -248,6 +276,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   wallColumns: 5,
   autoClipboardSync: true,
   directWallControl: false,
+  autoReconnect: true,
+  autoCheckUpdate: true,
   masterWide: false,
   qualityVersion: 2,
 };

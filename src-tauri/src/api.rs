@@ -196,6 +196,18 @@ fn local_prefix() -> Option<String> {
     }
 }
 
+fn persist_known_wifi(st: &St) {
+    let mut addrs: Vec<String> = st
+        .registry
+        .known_wifi_list()
+        .into_iter()
+        .map(|(_, a)| a)
+        .collect();
+    addrs.sort();
+    addrs.dedup();
+    let _ = st.store.set("knownWifi", json!(addrs));
+}
+
 async fn query_wifi_info(st: &St, serial: &str) -> Value {
     let out = st
         .adb
@@ -276,6 +288,7 @@ pub async fn dispatch(st: &St, req: Value) -> Result<Value> {
                 let st = st.clone();
                 let q = q.clone();
                 async move {
+                    st.registry.mark_desired_mirror(&serial, profile, q.clone());
                     st.mirror.start(&serial, profile, q).await?;
                     Ok(json!("running"))
                 }
@@ -285,6 +298,7 @@ pub async fn dispatch(st: &St, req: Value) -> Result<Value> {
         "stopmirror" => {
             let devices = resolve_devices(st, &req)?;
             for d in &devices {
+                st.registry.clear_desired_mirror(d);
                 st.mirror.stop(d).await;
             }
             Ok(json!({ "stopped": devices.len() }))
@@ -673,6 +687,8 @@ pub async fn dispatch(st: &St, req: Value) -> Result<Value> {
                 .run_timeout::<&str>(None, &["connect", addr.as_str()], Duration::from_secs(10))
                 .await?;
             if out.contains("connected") {
+                st.registry.remember_wifi(&addr, &addr);
+                persist_known_wifi(st);
                 Ok(json!(out.trim()))
             } else {
                 Err(anyhow!(out.trim().to_string()))
@@ -684,35 +700,139 @@ pub async fn dispatch(st: &St, req: Value) -> Result<Value> {
                 None => resolve_devices(st, &req)?,
             };
             for a in &addrs {
+                st.registry.forget_wifi(a);
                 let _ = st.adb.run::<&str>(None, &["disconnect", a.as_str()]).await;
             }
+            persist_known_wifi(st);
             Ok(json!({ "disconnected": addrs }))
         }
-        "tcpip" => {
+        "tcpip" | "switchtowifi" => {
             let devices = resolve_devices(st, &req)?;
             let port = f(&req, "port").unwrap_or(5555.0) as u16;
-            Ok(for_each(devices, 8, |serial| {
+            let res = for_each(devices, 8, |serial| {
                 let st = st.clone();
                 async move {
-                    let out = st.adb.shell(&serial, "ip -f inet addr show wlan0").await?;
+                    let dev = st.registry.device_by_serial(&serial);
+                    let hw = dev
+                        .as_ref()
+                        .map(|d| d.hardware_serial.clone())
+                        .unwrap_or_else(|| st.registry.hw_for_serial(&serial));
+                    let usb_ser = dev
+                        .as_ref()
+                        .and_then(|d| d.usb_serial.clone())
+                        .unwrap_or_else(|| serial.clone());
+
+                    // Remember if the device is currently mirroring so we can seamlessly migrate.
+                    let desired = st.registry.desired_mirror_for(&hw);
+
+                    // Fast path: Wi-Fi ADB transport already connected for this physical device!
+                    if let Some(existing_wifi) = dev.as_ref().and_then(|d| d.wifi_serial.clone()) {
+                        st.registry.set_preferred(&hw, "wifi");
+                        st.registry.remember_wifi(&hw, &existing_wifi);
+                        if st.mirror.session(&usb_ser).is_some() {
+                            st.mirror.stop(&usb_ser).await;
+                        }
+                        if let Some(dm) = desired {
+                            let _ = st.mirror.start(&existing_wifi, dm.profile, dm.quality).await;
+                        }
+                        return Ok(json!({ "address": existing_wifi, "result": "switched" }));
+                    }
+
+                    let out = st.adb.shell(&usb_ser, "ip -f inet addr show wlan0").await?;
                     let ip = out
                         .split_whitespace()
                         .skip_while(|w| *w != "inet")
                         .nth(1)
                         .and_then(|cidr| cidr.split('/').next())
                         .map(String::from)
-                        .ok_or_else(|| anyhow!("未获取到 WLAN IP，请确认手机已连接 Wi-Fi"))?;
-                    st.adb.run(Some(&serial), &["tcpip", &port.to_string()]).await?;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                        .ok_or_else(|| anyhow!("未获取到 WLAN IP，请先为手机连接 Wi-Fi（已保持 USB 连接）"))?;
+
+                    st.adb.run(Some(&usb_ser), &["tcpip", &port.to_string()]).await?;
                     let addr = format!("{ip}:{port}");
-                    let out = st
-                        .adb
-                        .run_timeout::<&str>(None, &["connect", addr.as_str()], Duration::from_secs(10))
-                        .await?;
-                    Ok(json!({ "address": addr, "result": out.trim() }))
+
+                    // Retry adb connect up to 3 times while device adbd restarts in tcpip mode
+                    let mut last_out = String::new();
+                    let mut connected = false;
+                    for attempt in 0..3 {
+                        tokio::time::sleep(Duration::from_millis(if attempt == 0 { 1600 } else { 1000 })).await;
+                        if let Ok(o) = st
+                            .adb
+                            .run_timeout::<&str>(None, &["connect", addr.as_str()], Duration::from_secs(6))
+                            .await
+                        {
+                            last_out = o.trim().to_string();
+                            if last_out.contains("connected") {
+                                connected = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if !connected {
+                        // Failover immediately: keep USB preference intact!
+                        st.registry.set_preferred(&hw, "usb");
+                        let _ = st
+                            .adb
+                            .run_timeout::<&str>(None, &["disconnect", addr.as_str()], Duration::from_secs(3))
+                            .await;
+                        bail!("Wi-Fi ADB 连接 {addr} 失败（{last_out}），已自动保持 USB 连接");
+                    }
+
+                    st.registry.set_preferred(&hw, "wifi");
+                    st.registry.remember_wifi(&hw, &addr);
+                    if st.mirror.session(&usb_ser).is_some() {
+                        st.mirror.stop(&usb_ser).await;
+                    }
+                    if let Some(dm) = desired {
+                        let _ = st.mirror.start(&addr, dm.profile, dm.quality).await;
+                    }
+                    Ok(json!({ "address": addr, "result": last_out }))
                 }
             })
-            .await)
+            .await;
+            persist_known_wifi(st);
+            Ok(res)
+        }
+        "switchtousb" => {
+            let devices = resolve_devices(st, &req)?;
+            let disconnect_wifi = req
+                .get("disconnectWifi")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let res = for_each(devices, 12, |serial| {
+                let st = st.clone();
+                async move {
+                    let dev = st
+                        .registry
+                        .device_by_serial(&serial)
+                        .ok_or_else(|| anyhow!("未找到设备 {serial}"))?;
+                    let usb = dev
+                        .usb_serial
+                        .clone()
+                        .ok_or_else(|| anyhow!("该设备当前未插 USB 线，无法切回 USB"))?;
+                    let desired = st.registry.desired_mirror_for(&dev.hardware_serial);
+                    st.registry.set_preferred(&dev.hardware_serial, "usb");
+                    if let Some(w) = &dev.wifi_serial {
+                        if st.mirror.session(w).is_some() {
+                            st.mirror.stop(w).await;
+                        }
+                        if disconnect_wifi {
+                            st.registry.forget_wifi(w);
+                            let _ = st
+                                .adb
+                                .run_timeout::<&str>(None, &["disconnect", w.as_str()], Duration::from_secs(4))
+                                .await;
+                        }
+                    }
+                    if let Some(dm) = desired {
+                        let _ = st.mirror.start(&usb, dm.profile, dm.quality).await;
+                    }
+                    Ok(json!({ "serial": usb, "transport": "usb" }))
+                }
+            })
+            .await;
+            persist_known_wifi(st);
+            Ok(res)
         }
         "scanlan" => {
             let prefix = s(&req, "prefix")

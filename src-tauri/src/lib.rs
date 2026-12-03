@@ -10,6 +10,7 @@ mod mirror;
 mod proxy;
 mod scheduler;
 mod store;
+mod updater;
 mod ws;
 
 use std::path::{Path, PathBuf};
@@ -280,6 +281,44 @@ async fn geo_reverse(lat: f64, lng: f64, coord_system: String) -> Result<String,
         .map_err(|e| format!("{e:#}"))
 }
 
+#[tauri::command]
+async fn updater_check() -> Result<updater::UpdateInfo, String> {
+    updater::check_update().await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn updater_install(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    asset_url: String,
+    asset_name: String,
+    asset_size: u64,
+) -> Result<String, String> {
+    let path = updater::download_and_install(&app, &asset_url, &asset_name, asset_size)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    // On Windows NSIS/MSI install, close running sessions and exit shortly so the installer can replace MirrorHub.exe cleanly.
+    #[cfg(windows)]
+    {
+        if asset_name.to_ascii_lowercase().ends_with(".exe")
+            || asset_name.to_ascii_lowercase().ends_with(".msi")
+        {
+            let st = state.inner().clone();
+            let app_c = app.clone();
+            tokio::spawn(async move {
+                st.proxy.stop_all();
+                st.location.stop_all();
+                st.mirror.stop_all().await;
+                tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                app_c.exit(0);
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+    Ok(path)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -374,7 +413,9 @@ pub fn run() {
             ai_test,
             ai_generate_addresses,
             geo_search,
-            geo_reverse
+            geo_reverse,
+            updater_check,
+            updater_install
         ])
         .build(tauri::generate_context!())
         .expect("构建 MirrorHub 应用失败");
