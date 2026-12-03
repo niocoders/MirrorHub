@@ -31,6 +31,7 @@ const ADB_JOIN_WIFI_APK_URL: &str =
 
 use crate::adb::sh_quote;
 use crate::control::{self, ACTION_DOWN, ACTION_MOVE, ACTION_UP, POINTER_ID_FINGER};
+use crate::devices::DeviceInfo;
 use crate::location::MockLocationConfig;
 use crate::mirror::{self, Profile, Quality};
 use crate::proxy::{self, ProxyConfig};
@@ -66,13 +67,14 @@ pub fn resolve_devices(state: &St, req: &Value) -> Result<Vec<String>> {
         Value::String(x) if x.starts_with("group:") => {
             let gid = &x[6..];
             let groups = state.store.get("groups");
-            groups
+            let members: Vec<String> = groups
                 .as_array()
                 .and_then(|a| a.iter().find(|g| g.get("id").and_then(|i| i.as_str()) == Some(gid)))
                 .and_then(|g| g.get("serials"))
                 .and_then(|s| s.as_array())
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            resolve_group_members(&state.registry.snapshot(), &members)
         }
         Value::String(x) => x
             .split(',')
@@ -84,6 +86,27 @@ pub fn resolve_devices(state: &St, req: &Value) -> Result<Vec<String>> {
     };
     let mut seen = std::collections::HashSet::new();
     Ok(list.into_iter().filter(|s| seen.insert(s.clone())).collect())
+}
+
+/// Resolve saved group member IDs (which may be `hardware_serial`, `usb_serial`, `wifi_serial`,
+/// or active `serial`) into currently online active transport serials, preserving group order.
+fn resolve_group_members(snapshot: &[DeviceInfo], members: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for m in members {
+        if let Some(dev) = snapshot.iter().find(|d| {
+            d.state == "device"
+                && (d.hardware_serial == *m
+                    || d.serial == *m
+                    || d.usb_serial.as_deref() == Some(m.as_str())
+                    || d.wifi_serial.as_deref() == Some(m.as_str()))
+        }) {
+            if seen.insert(dev.serial.clone()) {
+                out.push(dev.serial.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Run `f` for every device (bounded concurrency) and collect results by serial.
@@ -1443,5 +1466,37 @@ mWifiInfo: [SSID: <unknown ssid>, Supplicant state: DISCONNECTED]
         let err = "Security exception: Uid 2000 does not have access to wifi commands";
         assert!(is_wifi_permission_error(err));
         assert!(!is_wifi_permission_error("Connection succeeded"));
+    }
+
+    #[test]
+    fn resolve_group_by_hardware_and_legacy_serial() {
+        let snapshot = vec![
+            DeviceInfo {
+                serial: "192.168.10.21:5555".into(),
+                hardware_serial: "HW_PHONE_A".into(),
+                state: "device".into(),
+                transport: "wifi".into(),
+                usb_serial: Some("HW_PHONE_A".into()),
+                wifi_serial: Some("192.168.10.21:5555".into()),
+                dual_connected: true,
+                model: "Pixel".into(),
+                props: None,
+            },
+            DeviceInfo {
+                serial: "HW_PHONE_B".into(),
+                hardware_serial: "HW_PHONE_B".into(),
+                state: "device".into(),
+                transport: "usb".into(),
+                usb_serial: Some("HW_PHONE_B".into()),
+                wifi_serial: None,
+                dual_connected: false,
+                model: "Pixel".into(),
+                props: None,
+            },
+        ];
+        // Group saved with USB hardware serial still resolves to active Wi-Fi transport serial in order.
+        let members = vec!["HW_PHONE_B".into(), "HW_PHONE_A".into()];
+        let resolved = resolve_group_members(&snapshot, &members);
+        assert_eq!(resolved, vec!["HW_PHONE_B", "192.168.10.21:5555"]);
     }
 }

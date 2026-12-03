@@ -2,6 +2,7 @@ mod adb;
 mod adbkey;
 mod ai;
 mod api;
+mod cluster;
 mod control;
 mod devices;
 mod geo;
@@ -21,6 +22,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use crate::adb::Adb;
+use crate::cluster::{ClusterConfig, ClusterManager};
 use crate::devices::Registry;
 use crate::location::LocationManager;
 use crate::mirror::MirrorManager;
@@ -38,6 +40,7 @@ pub struct AppState {
     pub registry: Arc<Registry>,
     pub store: Arc<Store>,
     pub scheduler: Arc<Scheduler>,
+    pub cluster: Arc<ClusterManager>,
     pub ws_port: AtomicU16,
     pub app: AppHandle,
 }
@@ -319,6 +322,65 @@ async fn updater_install(
     Ok(path)
 }
 
+#[tauri::command]
+fn cluster_get_info(state: State<'_, Arc<AppState>>) -> Value {
+    let cfg = state.cluster.config();
+    let port = state.ws_port.load(Ordering::Relaxed);
+    let lan_ip = cluster::local_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+    let host_for_url = if cfg.remote_enabled { lan_ip.as_str() } else { "127.0.0.1" };
+    let clusters = state.cluster.clusters_snapshot(state.inner());
+    let agent_status = state.cluster.agent_status();
+    json!({
+        "config": cfg,
+        "lanIp": lan_ip,
+        "boundPort": port,
+        "adminUrl": format!("http://{host_for_url}:{port}/admin"),
+        "localAdminUrl": format!("http://127.0.0.1:{port}/admin"),
+        "agentWsUrl": format!("ws://{host_for_url}:{port}/cluster/agent"),
+        "agentStatus": agent_status,
+        "clusters": clusters
+    })
+}
+
+#[tauri::command]
+async fn cluster_save_config(
+    state: State<'_, Arc<AppState>>,
+    config: ClusterConfig,
+) -> Result<Value, String> {
+    let prev = state.cluster.config();
+    let saved = state
+        .cluster
+        .set_config(&state.store, config)
+        .map_err(|e| format!("{e:#}"))?;
+
+    // Hot-restart HTTP/WS listener if bind mode or port changed
+    if prev.remote_enabled != saved.remote_enabled || prev.listen_port != saved.listen_port {
+        let bound = ws::start_server(state.inner().clone(), saved.listen_port, saved.remote_enabled).await;
+        state.ws_port.store(bound, Ordering::Relaxed);
+        let _ = state.app.emit(
+            "ws-ready",
+            json!({
+                "port": bound,
+                "apiUrl": format!("ws://127.0.0.1:{bound}/"),
+                "streamBaseUrl": format!("ws://127.0.0.1:{bound}/stream")
+            }),
+        );
+    }
+
+    // Restart outbound Agent connector when mode or Hub endpoint changes
+    state.cluster.restart_agent_connector(state.inner().clone());
+    Ok(cluster_get_info(state))
+}
+
+#[tauri::command]
+async fn cluster_dispatch(state: State<'_, Arc<AppState>>, req: Value) -> Result<Value, String> {
+    state
+        .cluster
+        .dispatch_cluster(state.inner(), req)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -340,13 +402,19 @@ pub fn run() {
             let location = LocationManager::new();
             let registry = Arc::new(Registry::default());
             let scheduler = Scheduler::new();
+            let cluster_mgr = ClusterManager::new(&store);
+            let cluster_cfg = cluster_mgr.config();
 
-            let preferred_port = store
-                .get("settings")
-                .get("wsPort")
-                .and_then(|v| v.as_u64())
-                .map(|p| p as u16)
-                .unwrap_or(ws::DEFAULT_WS_PORT);
+            let preferred_port = if cluster_cfg.listen_port > 0 {
+                cluster_cfg.listen_port
+            } else {
+                store
+                    .get("settings")
+                    .get("wsPort")
+                    .and_then(|v| v.as_u64())
+                    .map(|p| p as u16)
+                    .unwrap_or(ws::DEFAULT_WS_PORT)
+            };
 
             let state = Arc::new(AppState {
                 adb,
@@ -358,16 +426,18 @@ pub fn run() {
                 registry,
                 store,
                 scheduler,
+                cluster: cluster_mgr,
                 ws_port: AtomicU16::new(preferred_port),
                 app: handle,
             });
 
             app.manage(state.clone());
 
-            // Start local WS server (stream + automation API)
+            // Start local / B/S HTTP+WS server (stream + automation API + /admin + /cluster/agent)
             let st_ws = state.clone();
+            let remote_enabled = cluster_cfg.remote_enabled;
             tauri::async_runtime::spawn(async move {
-                let bound = ws::start_server(st_ws.clone(), preferred_port).await;
+                let bound = ws::start_server(st_ws.clone(), preferred_port, remote_enabled).await;
                 st_ws.ws_port.store(bound, Ordering::Relaxed);
                 let _ = st_ws.app.emit(
                     "ws-ready",
@@ -378,6 +448,9 @@ pub fn run() {
                     }),
                 );
             });
+
+            // Start outbound cluster Agent connector if configured in agent mode
+            state.cluster.restart_agent_connector(state.clone());
 
             // Start ADB device tracker
             let st_dev = state.clone();
@@ -415,7 +488,10 @@ pub fn run() {
             geo_search,
             geo_reverse,
             updater_check,
-            updater_install
+            updater_install,
+            cluster_get_info,
+            cluster_save_config,
+            cluster_dispatch
         ])
         .build(tauri::generate_context!())
         .expect("构建 MirrorHub 应用失败");

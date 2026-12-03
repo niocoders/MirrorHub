@@ -1,0 +1,1150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MirrorHub B/S 集群远程控制后台</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --bg-panel: #111827; --bg-card: #161f31; --bg-hover: #1e293b; --bg-input: #0d1320;
+      --border: #243047; --border-strong: #334566; --text: #e6edf7; --text-dim: #8b9bb4; --text-muted: #5d6f89;
+      --accent: #38bdf8; --accent-bg: rgba(56,189,248,0.14); --accent-strong: #0ea5e9;
+      --ok: #22c55e; --ok-bg: rgba(34,197,94,0.14); --warn: #f59e0b; --err: #ef4444; --sync: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; font-size: 13px; }
+    .mono { font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #2c3a54; border-radius: 3px; }
+    .hidden { display: none !important; }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .col { display: flex; flex-direction: column; gap: 6px; }
+    .input, .select, .textarea {
+      width: 100%; background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px;
+      color: var(--text); padding: 6px 9px; font-size: 12.5px; outline: none; font-family: inherit;
+    }
+    .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      padding: 6px 11px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-card);
+      color: var(--text); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: all .12s;
+    }
+    .btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+    .btn-xs { padding: 2px 6px; font-size: 11px; }
+    .btn-primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: #0284c7; }
+    .btn-ok { background: rgba(34,197,94,.16); border-color: rgba(34,197,94,.45); color: #86efac; }
+    .btn-danger { background: rgba(239,68,68,.16); border-color: rgba(239,68,68,.45); color: #fca5a5; }
+    .btn-sync { background: var(--sync); border-color: var(--sync); color: #fff; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--border); background: var(--bg); color: var(--text-dim); }
+    .pill.ok { color: var(--ok); border-color: rgba(34,197,94,.38); background: var(--ok-bg); }
+    .tag { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 4px; font-size: 10.5px; background: rgba(255,255,255,.07); color: var(--text-dim); }
+    .tag.usb { color: #7dd3fc; background: rgba(56,189,248,.14); }
+    .tag.wifi { color: #86efac; background: rgba(34,197,94,.14); }
+    .tag.cluster { color: #c4b5fd; background: rgba(168,85,247,.16); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); display: inline-block; flex-shrink: 0; }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+    .dot.accent { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+
+    /* Login Gate */
+    #loginView {
+      width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 25% 20%, rgba(14,165,233,.16), transparent 50%), var(--bg);
+    }
+    .login-card {
+      width: min(420px, 92vw); background: var(--bg-panel); border: 1px solid var(--border-strong);
+      border-radius: 12px; padding: 26px; box-shadow: 0 24px 60px rgba(0,0,0,.55); display: flex; flex-direction: column; gap: 14px;
+    }
+    .brand-mark {
+      width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg,#0ea5e9,#6366f1);
+      display: grid; place-items: center; font-weight: 800; color: #fff; font-size: 13px;
+    }
+
+    /* App Shell */
+    #appView { display: flex; flex-direction: column; width: 100%; height: 100%; }
+    .topbar {
+      height: 48px; flex-shrink: 0; background: var(--bg-panel); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 14px; gap: 10px;
+    }
+    .nav-tabs { display: flex; gap: 4px; background: var(--bg); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+    .nav-tab { border: none; background: transparent; color: var(--text-dim); padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
+    .nav-tab.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+    .body-split { flex: 1; min-height: 0; display: flex; }
+    .sidebar { width: 276px; flex-shrink: 0; background: var(--bg-panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+    .side-sec { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    .side-title { font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; margin-bottom: 7px; display: flex; justify-content: space-between; }
+    .node-list, .dev-list { overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+    .node-item, .dev-item {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; cursor: pointer; transition: all .12s;
+    }
+    .node-item:hover, .dev-item:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+    .node-item.active, .dev-item.selected { border-color: var(--accent); background: rgba(56,189,248,.1); }
+
+    .workspace { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .toolbar { padding: 8px 14px; background: var(--bg-panel); border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .scroll-area { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; }
+    .wall-grid { display: grid; gap: 12px; align-items: start; }
+    .tile { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+    .tile.selected { border-color: var(--accent); }
+    .tile-head { padding: 6px 8px; background: var(--bg-card); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .tile-screen { position: relative; width: 100%; aspect-ratio: 9/19; background: #05080e; display: flex; align-items: center; justify-content: center; overflow: hidden; cursor: pointer; }
+    .tile-screen canvas { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; }
+    .screen-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(5,8,14,.78); color: var(--text-dim); text-align: center; padding: 10px; }
+    .screen-hud { position: absolute; top: 6px; right: 6px; padding: 2px 6px; border-radius: 4px; background: rgba(0,0,0,.68); color: #cbd5e1; font-size: 10.5px; pointer-events: none; }
+    .tile-foot { padding: 5px 6px; background: var(--bg-card); border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+
+    /* Modal Master Control */
+    .modal-bg { position: fixed; inset: 0; z-index: 900; background: rgba(3,6,12,.78); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 18px; }
+    .master-modal { width: min(980px, 96vw); height: min(880px, 94vh); background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 64px rgba(0,0,0,.65); }
+    .master-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 290px; }
+    .master-stage { background: #04070c; position: relative; display: flex; align-items: center; justify-content: center; padding: 12px; min-height: 0; }
+    .master-stage canvas { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; cursor: crosshair; touch-action: none; }
+    .master-side { border-left: 1px solid var(--border); padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+    .panel-card { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .log-box { background: #070b12; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 12px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: #cbd5e1; }
+    .warn-banner { padding: 7px 14px; background: rgba(245,158,11,.12); border-bottom: 1px solid rgba(245,158,11,.35); color: #fcd34d; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .toast { position: fixed; right: 16px; bottom: 16px; z-index: 999; background: var(--bg-card); border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 8px; padding: 10px 14px; box-shadow: 0 10px 28px rgba(0,0,0,.5); max-width: 420px; }
+    .toast.ok { border-left-color: var(--ok); }
+    .toast.err { border-left-color: var(--err); }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--text-dim); font-size: 11.5px; }
+  </style>
+</head>
+<body>
+  <!-- Login View -->
+  <div id="loginView">
+    <div class="login-card">
+      <div class="row" style="gap:10px">
+        <div class="brand-mark">MH</div>
+        <div>
+          <div style="font-size:16px;font-weight:700">MirrorHub B/S 远程控制后台</div>
+          <div style="font-size:12px;color:var(--text-dim)">跨集群设备管理 · 浏览器远程投屏 · JS 自动化脚本</div>
+        </div>
+      </div>
+      <div class="col">
+        <label style="font-size:12px;color:var(--text-dim)">访问鉴权 Token（在桌面端「集群与后台」页面查看）</label>
+        <input id="tokenInput" type="password" class="input mono" placeholder="输入管理 Token..." />
+      </div>
+      <div id="loginError" style="color:#fca5a5;font-size:12px;min-height:16px"></div>
+      <button id="loginBtn" class="btn btn-primary" style="width:100%;padding:9px">登录远程后台</button>
+    </div>
+  </div>
+
+  <!-- Main Admin Console -->
+  <div id="appView" class="hidden">
+    <header class="topbar">
+      <div class="row" style="gap:10px">
+        <div class="brand-mark">MH</div>
+        <strong>MirrorHub B/S 集群后台</strong>
+        <nav class="nav-tabs">
+          <button class="nav-tab active" data-tab="wall">📱 远程投屏墙</button>
+          <button class="nav-tab" data-tab="scripts">📜 JS 脚本控制</button>
+          <button class="nav-tab" data-tab="ops">⚡ 集群运维 & 节点</button>
+        </nav>
+      </div>
+      <div class="row">
+        <span id="topStats" class="pill ok">节点 0 · 在线 0</span>
+        <button id="refreshBtn" class="btn btn-sm">↻ 刷新</button>
+        <button id="logoutBtn" class="btn btn-sm">退出</button>
+      </div>
+    </header>
+
+    <div id="webcodecsWarn" class="warn-banner hidden">
+      <span>⚡ 当前通过非 HTTPS 局域网 HTTP 访问，浏览器限制了 60fps WebCodecs 硬解，已自动切换为<b>兼容实时画面模式</b>（支持直接操控）。如需 60fps 流畅投屏，请使用 HTTPS 反向代理或在 Chrome 打开 <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code> 加入当前地址。</span>
+      <button class="btn btn-xs" onclick="document.getElementById('webcodecsWarn').classList.add('hidden')">知道了</button>
+    </div>
+
+    <div class="body-split">
+      <!-- Left Cluster & Device Sidebar -->
+      <aside class="sidebar">
+        <div class="side-sec">
+          <div class="side-title"><span>集群节点 (Cluster ID)</span><span id="clusterCountLabel">0 个</span></div>
+          <div id="clusterList" class="node-list" style="max-height:190px"></div>
+        </div>
+        <div class="side-sec">
+          <input id="searchInput" class="input" placeholder="搜索设备ID / 备注 / 型号 / IP..." style="margin-bottom:6px" />
+          <div class="row-between" style="margin-bottom:6px">
+            <div class="row" style="gap:4px">
+              <button class="btn btn-xs btn-primary" data-tf="all">全部</button>
+              <button class="btn btn-xs" data-tf="usb">USB</button>
+              <button class="btn btn-xs" data-tf="wifi">Wi-Fi</button>
+            </div>
+            <span id="selCountLabel" style="font-size:11.5px;color:var(--text-dim)">已选 0</span>
+          </div>
+          <div class="row" style="gap:4px">
+            <button id="selAllBtn" class="btn btn-xs" style="flex:1">全选在线</button>
+            <button id="selInvBtn" class="btn btn-xs" style="flex:1">反选</button>
+            <button id="selClrBtn" class="btn btn-xs" style="flex:1">清空</button>
+          </div>
+        </div>
+        <div id="sidebarDevList" class="dev-list" style="flex:1;padding:8px"></div>
+      </aside>
+
+      <!-- Workspace -->
+      <main class="workspace">
+        <!-- Tab: Wall -->
+        <section id="tab-wall" class="workspace">
+          <div class="toolbar">
+            <button id="wallStartBtn" class="btn btn-sm btn-primary">▶ 开启投屏</button>
+            <button id="wallStopBtn" class="btn btn-sm">■ 停止投屏</button>
+            <button id="wallSyncBtn" class="btn btn-sm">⚡ 群控同步：关</button>
+            <button class="btn btn-xs" onclick="batchAction('Home')">⌂ 主页</button>
+            <button class="btn btn-xs" onclick="batchAction('Back')">◁ 返回</button>
+            <button class="btn btn-xs" onclick="batchAction('Recent')">▢ 多任务</button>
+            <button class="btn btn-xs" onclick="batchAction('ScreenOn')">☀ 亮屏</button>
+            <button class="btn btn-xs" onclick="batchAction('ScreenOff')">☾ 息屏</button>
+            <div style="flex:1"></div>
+            <span style="font-size:12px;color:var(--text-dim)">列数 <b id="colVal">5</b></span>
+            <input id="colSlider" type="range" min="1" max="8" value="5" style="width:84px" />
+          </div>
+          <div class="scroll-area">
+            <div id="wallGrid" class="wall-grid" style="grid-template-columns:repeat(5,minmax(145px,1fr))"></div>
+          </div>
+        </section>
+
+        <!-- Tab: JS Scripts -->
+        <section id="tab-scripts" class="workspace hidden">
+          <div class="toolbar">
+            <select id="scriptPreset" class="select" style="width:240px"></select>
+            <button id="runScriptBtn" class="btn btn-sm btn-primary">▶ 运行 JS 脚本</button>
+            <button id="stopScriptBtn" class="btn btn-sm btn-danger" disabled>⏹ 停止脚本</button>
+            <span style="font-size:12px;color:var(--text-dim)">循环</span>
+            <input id="scriptLoops" type="number" min="1" max="999" value="1" class="input" style="width:66px;padding:4px 6px" />
+            <span style="font-size:12px;color:var(--text-dim)">并发</span>
+            <input id="scriptConc" type="number" min="1" max="30" value="8" class="input" style="width:60px;padding:4px 6px" />
+            <div style="flex:1"></div>
+            <span id="scriptTargetLabel" class="pill">目标: 0 台</span>
+          </div>
+          <div class="scroll-area" style="display:grid;grid-template-columns:1.35fr 1fr;gap:14px;height:100%">
+            <div class="panel-card" style="min-height:460px">
+              <div class="row-between">
+                <strong>📜 JavaScript 集群控制脚本编辑器</strong>
+                <span style="font-size:11.5px;color:var(--text-dim)">内置：<code>eachDevice</code> / <code>cluster.device(clusterId, deviceId)</code> / <code>sleep</code> / <code>log</code></span>
+              </div>
+              <textarea id="scriptCode" class="textarea mono" style="flex:1;min-height:380px;line-height:1.55;resize:none"></textarea>
+            </div>
+            <div class="panel-card" style="min-height:460px">
+              <div class="row-between">
+                <strong>📟 实时执行日志</strong>
+                <button class="btn btn-xs" onclick="document.getElementById('scriptLog').textContent=''">清空日志</button>
+              </div>
+              <pre id="scriptLog" class="log-box mono" style="flex:1;min-height:380px">就绪。选择左侧集群/设备后点击「运行 JS 脚本」...</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab: Cluster Ops -->
+        <section id="tab-ops" class="workspace hidden">
+          <div class="scroll-area col" style="gap:14px">
+            <div class="panel-card">
+              <strong>🌐 在线集群节点一览</strong>
+              <table>
+                <thead><tr><th>集群 ID (Cluster ID)</th><th>节点名称</th><th>类型</th><th>状态</th><th>地址</th><th>设备 (在线/总数)</th><th>投屏中</th></tr></thead>
+                <tbody id="nodesTableBody"></tbody>
+              </table>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+              <div class="panel-card">
+                <strong>💻 远程批量 ADB Shell</strong>
+                <div class="row">
+                  <input id="opsShellInput" class="input mono" value="getprop ro.product.model" placeholder="输入 Shell 命令" />
+                  <button class="btn btn-primary btn-sm" onclick="runOpsShell()">执行</button>
+                </div>
+                <strong style="margin-top:6px">📦 启动 / 停止应用</strong>
+                <div class="row">
+                  <input id="opsPkgInput" class="input mono" placeholder="应用包名，如 com.android.settings" />
+                  <button class="btn btn-sm btn-ok" onclick="runOpsApp('StartApp')">启动</button>
+                  <button class="btn btn-sm btn-danger" onclick="runOpsApp('StopApp')">强停</button>
+                </div>
+                <strong style="margin-top:6px">💬 批量发送文本</strong>
+                <div class="row">
+                  <input id="opsTextInput" class="input" placeholder="支持中文与 Emoji..." />
+                  <button class="btn btn-sm btn-primary" onclick="runOpsText()">发送</button>
+                </div>
+              </div>
+              <div class="panel-card">
+                <strong>📜 批量运维回执</strong>
+                <pre id="opsLog" class="log-box mono" style="min-height:220px">操作结果将显示在此处...</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Enlarged Remote Master Control Modal -->
+  <div id="masterModal" class="modal-bg hidden">
+    <div class="master-modal">
+      <div class="tile-head" style="padding:10px 14px">
+        <div class="row">
+          <strong id="masterTitle" style="font-size:14px">远程高清主控</strong>
+          <span id="masterSub" class="tag cluster mono"></span>
+          <span id="masterModeTag" class="tag"></span>
+        </div>
+        <div class="row">
+          <button id="masterSyncBtn" class="btn btn-xs">⚡ 群控同步：关</button>
+          <button class="btn btn-xs" onclick="closeMaster()">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="master-body">
+        <div class="master-stage">
+          <canvas id="masterCanvas" tabindex="0"></canvas>
+          <div id="masterHud" class="screen-hud mono">连接中...</div>
+        </div>
+        <div class="master-side">
+          <div style="font-weight:600;font-size:12.5px">快捷物理按键</div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
+            <button class="btn btn-sm" onclick="masterAction('Back')">◁ 返回</button>
+            <button class="btn btn-sm" onclick="masterAction('Home')">⌂ 主页</button>
+            <button class="btn btn-sm" onclick="masterAction('Recent')">▢ 多任务</button>
+            <button class="btn btn-sm" onclick="masterAction('VolumeUp')">音量+</button>
+            <button class="btn btn-sm" onclick="masterAction('VolumeDown')">音量-</button>
+            <button class="btn btn-sm" onclick="masterAction('Power')">电源</button>
+            <button class="btn btn-sm" onclick="masterAction('ScreenOn')">☀ 亮屏</button>
+            <button class="btn btn-sm" onclick="masterAction('ScreenOff')">☾ 息屏</button>
+            <button class="btn btn-sm" onclick="masterAction('Rotate')">↻ 旋转</button>
+          </div>
+          <div style="font-weight:600;font-size:12.5px;margin-top:6px">发送文字（支持中文/Emoji）</div>
+          <div class="row">
+            <input id="masterTextInput" class="input" placeholder="回车一键发送..." />
+            <button class="btn btn-sm btn-primary" onclick="sendMasterText()">发送</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-dim);line-height:1.65;margin-top:6px">
+            • 鼠标左键点击 / 拖拽 = 触控点击 / 滑动<br/>
+            • 鼠标右键 = 返回键<br/>
+            • 滚轮 = 上下滚动页面<br/>
+            • 开启「群控同步」后，大窗操作将实时同步到全部已勾选设备（支持跨集群广播）。
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastBox" class="toast hidden"></div>
+
+  <script>
+    const FLAG_SESSION = 1n << 63n, FLAG_CONFIG = 1n << 62n, FLAG_KEY = 1n << 61n;
+    const HAS_WEBCODECS = typeof window.VideoDecoder === "function" && typeof window.EncodedVideoChunk === "function";
+
+    const SCRIPT_TEMPLATES = [
+      {
+        name: "示例 1：批量亮屏 + 滑动 + 获取型号",
+        code: `// 内置对象：devices(当前目标数组), eachDevice(fn), cluster, sleep(ms), rand(a,b), log(...)
+log("开始执行，目标设备数:", devices.length);
+
+await eachDevice(async (dev) => {
+  dev.log("点亮屏幕...");
+  await dev.wake();
+  await sleep(600);
+  await dev.swipe(0.5, 0.78, 0.5, 0.25, 320);
+  const model = await dev.shell("getprop ro.product.model");
+  dev.log("型号:", String(model).trim());
+});
+
+log("全部设备执行完毕！");`
+      },
+      {
+        name: "示例 2：按 ClusterID + DeviceID 跨集群精准点控",
+        code: `// 列出所有在线集群与设备 ID
+const allNodes = cluster.list();
+log("当前在线集群数:", allNodes.length);
+for (const n of allNodes) {
+  log(\`集群 [\${n.clusterId}] (\${n.clusterName}): 在线 \${n.onlineCount}/\${n.deviceCount} 台\`);
+  for (const d of n.devices.slice(0, 5)) {
+    log(\`  - deviceId=\${d.deviceId}  name=\${d.name}  state=\${d.state}\`);
+  }
+}
+
+// 精准控制第一台在线设备（可替换为具体的 clusterId 和 deviceId）
+const first = devices[0];
+if (first) {
+  const target = cluster.device(first.clusterId, first.deviceId);
+  await target.wake();
+  await target.home();
+  log("已精准操作:", first.clusterId + "/" + first.deviceId);
+}`
+      },
+      {
+        name: "示例 3：随机养号刷屏循环模板",
+        code: `// 搭配上方「循环次数」可安全循环，随时点击「停止脚本」立即中断
+await eachDevice(async (dev) => {
+  const stay = rand(2500, 5000);
+  const x = 0.45 + Math.random() * 0.1;
+  await dev.swipe(x, 0.78, x, 0.22, rand(260, 420));
+  dev.log(\`已上滑，随机停留 \${stay}ms\`);
+  await sleep(stay);
+});`
+      }
+    ];
+
+    let authToken = new URLSearchParams(location.search).get("token") || sessionStorage.getItem("mh_admin_token") || "";
+    let clusters = [];
+    let activeClusterId = "all";
+    let transportFilter = "all";
+    let searchQuery = "";
+    let selectedKeys = new Set(); // key = `${clusterId}::${deviceId}`
+    let syncControl = false;
+    let wallCols = 5;
+    let activeStreams = new Map(); // key -> StreamClient
+    let masterDev = null;
+    let masterClient = null;
+    let scriptAbort = null;
+    let pollTimer = null;
+
+    function devKey(d) { return `${d.clusterId}::${d.deviceId}`; }
+    function toast(msg, type = "info") {
+      const el = document.getElementById("toastBox");
+      el.textContent = msg;
+      el.className = "toast " + (type === "ok" ? "ok" : type === "err" ? "err" : "");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.add("hidden"), 3200);
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const headers = Object.assign({ "Content-Type": "application/json", "Authorization": "Bearer " + authToken }, opts.headers || {});
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function dispatchRpc(clusterId, req) {
+      const res = await apiFetch("/api/dispatch", {
+        method: "POST",
+        body: JSON.stringify(Object.assign({ clusterId }, req))
+      });
+      if (!res.ok) throw new Error(res.error || "执行失败");
+      return res.data;
+    }
+
+    // ---- WebCodecs H.264 Streamer with automatic Snapshot fallback for plain HTTP LAN ----
+    class RemoteStreamClient {
+      constructor(canvas, dev, profile, hudEl, overlayEl) {
+        this.canvas = canvas;
+        this.ctx = canvas.getContext("2d");
+        this.dev = dev;
+        this.profile = profile;
+        this.hudEl = hudEl;
+        this.overlayEl = overlayEl;
+        this.destroyed = false;
+        this.ws = null;
+        this.decoder = null;
+        this.configBuf = null;
+        this.configured = false;
+        this.gotKey = false;
+        this.frames = 0;
+        this.fps = 0;
+        this.fpsTimer = setInterval(() => {
+          this.fps = this.frames; this.frames = 0;
+          if (this.hudEl && !this.destroyed) {
+            this.hudEl.textContent = `${this.fps} FPS · ${this.canvas.width || 0}×${this.canvas.height || 0}`;
+          }
+        }, 1000);
+        this.start();
+      }
+      start() {
+        if (HAS_WEBCODECS) {
+          this.startWebCodecs();
+        } else {
+          this.startSnapshotFallback();
+        }
+      }
+      startWebCodecs() {
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const url = `${proto}//${location.host}/api/stream/${encodeURIComponent(this.dev.clusterId)}/${encodeURIComponent(this.dev.deviceId)}?token=${encodeURIComponent(authToken)}&profile=${this.profile}&autoStart=1`;
+        const ws = new WebSocket(url);
+        ws.binaryType = "arraybuffer";
+        this.ws = ws;
+        ws.onmessage = (ev) => {
+          if (this.destroyed) return;
+          if (typeof ev.data === "string") {
+            try {
+              const m = JSON.parse(ev.data);
+              if (m.type === "ended" && this.hudEl) this.hudEl.textContent = "流已结束";
+            } catch {}
+            return;
+          }
+          this.onBinary(ev.data);
+        };
+        ws.onclose = () => {
+          if (!this.destroyed && this.hudEl) this.hudEl.textContent = "连接已断开";
+        };
+      }
+      onBinary(buf) {
+        if (buf.byteLength < 12) return;
+        const view = new DataView(buf);
+        const ptsAndFlags = view.getBigUint64(0, false);
+        const payload = new Uint8Array(buf, 12);
+        if ((ptsAndFlags & FLAG_SESSION) !== 0n) {
+          this.resetDecoder();
+          return;
+        }
+        if ((ptsAndFlags & FLAG_CONFIG) !== 0n) {
+          this.configBuf = payload.slice();
+          this.ensureDecoder(payload);
+          return;
+        }
+        const isKey = (ptsAndFlags & FLAG_KEY) !== 0n;
+        if (!this.configured) {
+          if (!isKey) return;
+          this.ensureDecoder(payload);
+        }
+        if (!this.decoder || this.decoder.state !== "configured") return;
+        if (this.decoder.decodeQueueSize > 4 && !isKey) return;
+        if (!this.gotKey && !isKey) return;
+        let data = payload;
+        if (isKey && this.configBuf) {
+          data = new Uint8Array(this.configBuf.length + payload.length);
+          data.set(this.configBuf, 0);
+          data.set(payload, this.configBuf.length);
+        }
+        if (isKey) this.gotKey = true;
+        try {
+          const pts = Number(ptsAndFlags & ((1n << 60n) - 1n));
+          this.decoder.decode(new EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: pts, data }));
+        } catch {
+          this.gotKey = false;
+          if (this.ws && this.ws.readyState === 1) this.ws.send("reset");
+        }
+      }
+      ensureDecoder(annexB) {
+        if (this.decoder && this.decoder.state === "configured") return;
+        this.resetDecoder();
+        let codec = "avc1.640028";
+        for (let i = 0; i + 7 < annexB.length; i++) {
+          if (annexB[i] === 0 && annexB[i+1] === 0 && (annexB[i+2] === 1 || (annexB[i+2] === 0 && annexB[i+3] === 1))) {
+            const off = annexB[i+2] === 1 ? i + 3 : i + 4;
+            if ((annexB[off] & 0x1f) === 7 && off + 3 < annexB.length) {
+              const hex = (b) => b.toString(16).padStart(2, "0");
+              codec = `avc1.${hex(annexB[off+1])}${hex(annexB[off+2])}${hex(annexB[off+3])}`;
+              break;
+            }
+          }
+        }
+        this.decoder = new VideoDecoder({
+          output: (frame) => {
+            if (this.destroyed) { frame.close(); return; }
+            if (this.canvas.width !== frame.displayWidth || this.canvas.height !== frame.displayHeight) {
+              this.canvas.width = frame.displayWidth;
+              this.canvas.height = frame.displayHeight;
+            }
+            this.ctx.drawImage(frame, 0, 0);
+            frame.close();
+            this.frames++;
+            if (this.overlayEl) this.overlayEl.classList.add("hidden");
+          },
+          error: () => { this.configured = false; this.gotKey = false; }
+        });
+        this.decoder.configure({ codec, optimizeForLatency: true });
+        this.configured = true;
+      }
+      resetDecoder() {
+        try { this.decoder?.close(); } catch {}
+        this.decoder = null; this.configured = false; this.gotKey = false;
+      }
+      async startSnapshotFallback() {
+        if (this.hudEl) this.hudEl.textContent = "兼容画面";
+        while (!this.destroyed) {
+          try {
+            const data = await dispatchRpc(this.dev.clusterId, { action: "Screenshot", deviceId: this.dev.deviceId, save: false });
+            const first = Object.values(data || {})[0];
+            if (first && first.ok && first.data && !this.destroyed) {
+              await new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => {
+                  if (!this.destroyed) {
+                    if (this.canvas.width !== img.width || this.canvas.height !== img.height) {
+                      this.canvas.width = img.width; this.canvas.height = img.height;
+                    }
+                    this.ctx.drawImage(img, 0, 0);
+                    this.frames++;
+                    if (this.overlayEl) this.overlayEl.classList.add("hidden");
+                  }
+                  resolve();
+                };
+                img.onerror = resolve;
+                img.src = "data:image/png;base64," + first.data;
+              });
+            }
+          } catch {}
+          await new Promise((r) => setTimeout(r, this.profile === "main" ? 350 : 900));
+        }
+      }
+      destroy() {
+        this.destroyed = true;
+        clearInterval(this.fpsTimer);
+        try { this.ws?.close(); } catch {}
+        this.resetDecoder();
+      }
+    }
+
+    // ---- Data & Filtering ----
+    function allDevices() {
+      return clusters.flatMap((c) => c.devices || []);
+    }
+    function visibleDevices() {
+      const q = searchQuery.trim().toLowerCase();
+      return allDevices().filter((d) => {
+        if (activeClusterId !== "all" && d.clusterId !== activeClusterId) return false;
+        if (transportFilter !== "all" && d.transport !== transportFilter) return false;
+        if (!q) return true;
+        return (
+          (d.deviceId || "").toLowerCase().includes(q) ||
+          (d.name || "").toLowerCase().includes(q) ||
+          (d.serial || "").toLowerCase().includes(q) ||
+          (d.model || "").toLowerCase().includes(q) ||
+          (d.wlanIp || "").toLowerCase().includes(q) ||
+          (d.clusterId || "").toLowerCase().includes(q)
+        );
+      });
+    }
+    function targetDevices() {
+      const vis = visibleDevices().filter((d) => d.state === "device");
+      const sel = vis.filter((d) => selectedKeys.has(devKey(d)));
+      return sel.length > 0 ? sel : vis;
+    }
+
+    async function refreshClusters() {
+      try {
+        const res = await apiFetch("/api/clusters");
+        clusters = res.clusters || [];
+        renderAll();
+      } catch (e) {
+        if (String(e).includes("401")) {
+          logout();
+        }
+      }
+    }
+
+    function renderAll() {
+      const all = allDevices();
+      const online = all.filter((d) => d.state === "device").length;
+      document.getElementById("topStats").textContent = `集群 ${clusters.length} · 在线 ${online}/${all.length}`;
+      document.getElementById("clusterCountLabel").textContent = `${clusters.length} 个`;
+      renderClusterList();
+      renderSidebarDevices();
+      renderWall();
+      renderNodesTable();
+      document.getElementById("scriptTargetLabel").textContent = `目标: ${targetDevices().length} 台`;
+      document.getElementById("selCountLabel").textContent = `已选 ${selectedKeys.size}`;
+    }
+
+    function renderClusterList() {
+      const el = document.getElementById("clusterList");
+      const all = allDevices();
+      let html = `<div class="node-item ${activeClusterId === "all" ? "active" : ""}" onclick="selectCluster('all')">
+        <div class="row-between"><strong>全部集群</strong><span class="tag">${all.length} 台</span></div>
+        <div style="font-size:11px;color:var(--text-dim)">共 ${clusters.length} 个接入节点</div>
+      </div>`;
+      for (const c of clusters) {
+        html += `<div class="node-item ${activeClusterId === c.clusterId ? "active" : ""}" onclick="selectCluster('${escapeAttr(c.clusterId)}')">
+          <div class="row-between">
+            <div class="row" style="gap:5px;min-width:0"><span class="dot ${c.online ? "ok" : ""}"></span><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(c.clusterName)}</strong></div>
+            <span class="tag">${c.onlineCount}/${c.deviceCount}</span>
+          </div>
+          <div class="row-between" style="margin-top:3px;font-size:11px;color:var(--text-dim)">
+            <span class="mono">${escapeHtml(c.clusterId)}</span>
+            <span class="tag cluster">${c.isLocal ? "主控本机" : "远端节点"}</span>
+          </div>
+        </div>`;
+      }
+      el.innerHTML = html;
+    }
+
+    function renderSidebarDevices() {
+      const el = document.getElementById("sidebarDevList");
+      const list = visibleDevices();
+      if (list.length === 0) {
+        el.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:12px">当前筛选条件下暂无设备</div>`;
+        return;
+      }
+      el.innerHTML = list.map((d, idx) => {
+        const k = devKey(d);
+        const sel = selectedKeys.has(k);
+        const online = d.state === "device";
+        return `<div class="dev-item ${sel ? "selected" : ""}" ondblclick="openMaster('${escapeAttr(d.clusterId)}','${escapeAttr(d.deviceId)}')">
+          <div class="row" style="gap:6px">
+            <input type="checkbox" ${sel ? "checked" : ""} ${!online ? "disabled" : ""} onclick="event.stopPropagation();toggleSelect('${escapeAttr(k)}')" />
+            <span class="dot ${d.mirroring ? "accent" : online ? "ok" : ""}"></span>
+            <span class="mono" style="font-size:11px;color:var(--text-muted)">#${idx+1}</span>
+            <strong style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(d.name)}</strong>
+            <button class="btn btn-xs" ${!online ? "disabled" : ""} onclick="event.stopPropagation();openMaster('${escapeAttr(d.clusterId)}','${escapeAttr(d.deviceId)}')">主控</button>
+          </div>
+          <div class="row" style="gap:5px;margin-top:4px;flex-wrap:wrap;font-size:11px;color:var(--text-dim)">
+            <span class="tag cluster mono">${escapeHtml(d.clusterId)}</span>
+            <span class="tag mono">${escapeHtml(d.deviceId)}</span>
+            <span class="tag ${d.transport}">${d.transport.toUpperCase()}</span>
+            ${d.battery >= 0 ? `<span>${d.battery}%</span>` : ""}
+          </div>
+        </div>`;
+      }).join("");
+    }
+
+    function renderWall() {
+      const grid = document.getElementById("wallGrid");
+      grid.style.gridTemplateColumns = `repeat(${wallCols}, minmax(145px, 1fr))`;
+      const list = visibleDevices();
+      const visibleKeys = new Set(list.map(devKey));
+
+      // Destroy streams for devices no longer visible
+      for (const [k, client] of activeStreams.entries()) {
+        if (!visibleKeys.has(k)) {
+          client.destroy();
+          activeStreams.delete(k);
+        }
+      }
+      // Remove stale tiles
+      Array.from(grid.children).forEach((node) => {
+        if (!visibleKeys.has(node.dataset.key)) node.remove();
+      });
+
+      if (list.length === 0) {
+        if (!grid.querySelector(".empty-msg")) {
+          grid.innerHTML = `<div class="empty-msg" style="grid-column:1/-1;padding:48px;text-align:center;color:var(--text-dim)">当前集群 / 筛选条件下暂无设备</div>`;
+        }
+        return;
+      }
+      grid.querySelector(".empty-msg")?.remove();
+
+      list.forEach((d, idx) => {
+        const k = devKey(d);
+        let tile = grid.querySelector(`.tile[data-key="${CSS.escape(k)}"]`);
+        const sel = selectedKeys.has(k);
+        const online = d.state === "device";
+        if (!tile) {
+          tile = document.createElement("div");
+          tile.className = "tile";
+          tile.dataset.key = k;
+          tile.innerHTML = `
+            <div class="tile-head">
+              <div class="row" style="gap:5px;min-width:0;flex:1">
+                <input type="checkbox" class="t-chk" />
+                <span class="mono t-idx" style="font-size:11px;color:var(--text-muted)"></span>
+                <span class="tag cluster mono t-cid"></span>
+                <span class="t-name" style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+              </div>
+              <button class="btn btn-xs t-zoom">放大</button>
+            </div>
+            <div class="tile-screen" title="双击小屏放大高清远程操控">
+              <canvas class="t-canvas"></canvas>
+              <div class="screen-hud mono t-hud">待机</div>
+              <div class="screen-overlay t-overlay">
+                <div style="font-size:11.5px">双击放大或点击投屏</div>
+                <button class="btn btn-xs btn-primary t-start">开启远程投屏</button>
+              </div>
+            </div>
+            <div class="tile-foot">
+              <div class="row" style="gap:3px">
+                <button class="btn btn-xs t-back">◁</button>
+                <button class="btn btn-xs t-home">⌂</button>
+                <button class="btn btn-xs t-rec">▢</button>
+              </div>
+              <span class="mono t-did" style="font-size:10.5px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;max-width:95px"></span>
+              <button class="btn btn-xs t-toggle">投屏</button>
+            </div>`;
+          tile.querySelector(".t-chk").onclick = (e) => { e.stopPropagation(); toggleSelect(k); };
+          tile.querySelector(".t-zoom").onclick = () => openMaster(d.clusterId, d.deviceId);
+          tile.querySelector(".tile-screen").ondblclick = () => openMaster(d.clusterId, d.deviceId);
+          tile.querySelector(".t-start").onclick = (e) => { e.stopPropagation(); startTileStream(k); };
+          tile.querySelector(".t-toggle").onclick = () => activeStreams.has(k) ? stopTileStream(k) : startTileStream(k);
+          tile.querySelector(".t-back").onclick = () => dispatchRpc(d.clusterId, { action: "Back", deviceId: d.deviceId }).catch(() => {});
+          tile.querySelector(".t-home").onclick = () => dispatchRpc(d.clusterId, { action: "Home", deviceId: d.deviceId }).catch(() => {});
+          tile.querySelector(".t-rec").onclick = () => dispatchRpc(d.clusterId, { action: "Recent", deviceId: d.deviceId }).catch(() => {});
+          grid.appendChild(tile);
+        }
+        tile.classList.toggle("selected", sel);
+        tile.querySelector(".t-chk").checked = sel;
+        tile.querySelector(".t-chk").disabled = !online;
+        tile.querySelector(".t-idx").textContent = `#${idx+1}`;
+        tile.querySelector(".t-cid").textContent = d.clusterId;
+        tile.querySelector(".t-name").textContent = d.name;
+        tile.querySelector(".t-did").textContent = d.deviceId;
+        const streaming = activeStreams.has(k);
+        const toggleBtn = tile.querySelector(".t-toggle");
+        toggleBtn.textContent = streaming ? "断开" : "投屏";
+        toggleBtn.className = "btn btn-xs t-toggle " + (streaming ? "btn-danger" : "btn-ok");
+        toggleBtn.disabled = !online;
+        grid.appendChild(tile); // preserve exact order
+      });
+    }
+
+    function startTileStream(k) {
+      if (activeStreams.has(k)) return;
+      const d = allDevices().find((x) => devKey(x) === k);
+      const tile = document.querySelector(`.tile[data-key="${CSS.escape(k)}"]`);
+      if (!d || !tile || d.state !== "device") return;
+      const client = new RemoteStreamClient(
+        tile.querySelector(".t-canvas"), d, "thumb",
+        tile.querySelector(".t-hud"), tile.querySelector(".t-overlay")
+      );
+      activeStreams.set(k, client);
+      renderWall();
+    }
+    function stopTileStream(k) {
+      const c = activeStreams.get(k);
+      if (c) { c.destroy(); activeStreams.delete(k); }
+      const tile = document.querySelector(`.tile[data-key="${CSS.escape(k)}"]`);
+      if (tile) {
+        tile.querySelector(".t-overlay").classList.remove("hidden");
+        tile.querySelector(".t-hud").textContent = "已断开";
+      }
+      renderWall();
+    }
+
+    // ---- Master Enlarged Remote Control ----
+    function openMaster(clusterId, deviceId) {
+      const d = allDevices().find((x) => x.clusterId === clusterId && x.deviceId === deviceId);
+      if (!d || d.state !== "device") return;
+      closeMaster();
+      masterDev = d;
+      document.getElementById("masterTitle").textContent = d.name;
+      document.getElementById("masterSub").textContent = `${d.clusterId} / ${d.deviceId}`;
+      document.getElementById("masterModeTag").textContent = HAS_WEBCODECS ? "WebCodecs 60fps" : "兼容画面模式";
+      document.getElementById("masterModal").classList.remove("hidden");
+      const canvas = document.getElementById("masterCanvas");
+      masterClient = new RemoteStreamClient(canvas, d, "main", document.getElementById("masterHud"), null);
+    }
+    function closeMaster() {
+      if (masterClient) { masterClient.destroy(); masterClient = null; }
+      masterDev = null;
+      document.getElementById("masterModal").classList.add("hidden");
+    }
+
+    function masterTargets() {
+      if (!masterDev) return [];
+      if (syncControl && selectedKeys.size > 0) {
+        const map = new Map();
+        map.set(devKey(masterDev), masterDev);
+        for (const d of visibleDevices()) {
+          if (d.state === "device" && selectedKeys.has(devKey(d))) map.set(devKey(d), d);
+        }
+        return Array.from(map.values());
+      }
+      return [masterDev];
+    }
+
+    async function sendToTargets(devs, req) {
+      const byCluster = new Map();
+      for (const d of devs) {
+        if (!byCluster.has(d.clusterId)) byCluster.set(d.clusterId, []);
+        byCluster.get(d.clusterId).push(d.deviceId);
+      }
+      await Promise.all(Array.from(byCluster.entries()).map(([cid, ids]) =>
+        dispatchRpc(cid, Object.assign({}, req, { devices: ids })).catch(() => {})
+      ));
+    }
+
+    function masterAction(action) { sendToTargets(masterTargets(), { action }); }
+    function sendMasterText() {
+      const inp = document.getElementById("masterTextInput");
+      const txt = inp.value.trim();
+      if (!txt) return;
+      sendToTargets(masterTargets(), { action: "Text", text: txt });
+      inp.value = "";
+      toast("已发送文本", "ok");
+    }
+
+    // Master Canvas Pointer & Keyboard
+    (() => {
+      const canvas = document.getElementById("masterCanvas");
+      let down = false, lastMove = 0;
+      function norm(e) {
+        const r = canvas.getBoundingClientRect();
+        const vw = canvas.width || r.width, vh = canvas.height || r.height;
+        const sc = Math.min(r.width / vw, r.height / vh);
+        const dw = vw * sc, dh = vh * sc;
+        const ox = (r.width - dw) / 2, oy = (r.height - dh) / 2;
+        const lx = e.clientX - r.left - ox, ly = e.clientY - r.top - oy;
+        if (lx < 0 || ly < 0 || lx > dw || ly > dh) return null;
+        return { x: Math.max(0, Math.min(1, lx / dw)), y: Math.max(0, Math.min(1, ly / dh)) };
+      }
+      canvas.addEventListener("pointerdown", (e) => {
+        if (!masterDev) return;
+        if (e.button === 2) { e.preventDefault(); masterAction("Back"); return; }
+        if (e.button !== 0) return;
+        const pt = norm(e); if (!pt) return;
+        canvas.setPointerCapture(e.pointerId); canvas.focus(); down = true;
+        sendToTargets(masterTargets(), { action: "Touch", act: "down", x: pt.x, y: pt.y });
+      });
+      canvas.addEventListener("pointermove", (e) => {
+        if (!down) return;
+        const now = performance.now(); if (now - lastMove < 20) return; lastMove = now;
+        const pt = norm(e); if (!pt) return;
+        sendToTargets(masterTargets(), { action: "Touch", act: "move", x: pt.x, y: pt.y });
+      });
+      const up = (e) => {
+        if (!down) return; down = false;
+        const pt = norm(e) || { x: 0.5, y: 0.5 };
+        sendToTargets(masterTargets(), { action: "Touch", act: "up", x: pt.x, y: pt.y });
+      };
+      canvas.addEventListener("pointerup", up);
+      canvas.addEventListener("pointercancel", up);
+      canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+      canvas.addEventListener("wheel", (e) => {
+        if (!masterDev) return;
+        const pt = norm(e); if (!pt) return;
+        sendToTargets(masterTargets(), { action: "Scroll", x: pt.x, y: pt.y, dx: 0, dy: e.deltaY > 0 ? -1.5 : 1.5 });
+      });
+    })();
+
+    // ---- JS Script Engine in Browser ----
+    function makeDevHandle(d, logFn, signal) {
+      const check = () => { if (signal.aborted) throw new Error("脚本已手动停止"); };
+      const call = async (action, extra = {}) => {
+        check();
+        const data = await dispatchRpc(d.clusterId, Object.assign({ action, deviceId: d.deviceId }, extra));
+        const first = data && typeof data === "object" && !Array.isArray(data) ? Object.values(data)[0] : data;
+        if (first && typeof first === "object" && "ok" in first) {
+          if (!first.ok) throw new Error(first.error || `${action} 失败`);
+          return first.data;
+        }
+        return data;
+      };
+      return {
+        id: d.deviceId, deviceId: d.deviceId, clusterId: d.clusterId, serial: d.serial, name: d.name, model: d.model, transport: d.transport,
+        log: (...args) => logFn(`[${d.clusterId}/${d.deviceId}]`, ...args),
+        api: call,
+        tap: (x, y) => call("Tap", { x, y }),
+        longPress: (x, y, duration = 600) => call("LongPress", { x, y, duration }),
+        swipe: (x1, y1, x2, y2, duration = 300) => call("Swipe", { x1, y1, x2, y2, duration }),
+        scroll: (x, y, dx = 0, dy = -1.5) => call("Scroll", { x, y, dx, dy }),
+        key: (code) => call("Key", { code }),
+        home: () => call("Home"), back: () => call("Back"), recent: () => call("Recent"),
+        wake: () => call("Wake"), screenOn: () => call("ScreenOn"), screenOff: () => call("ScreenOff"),
+        power: () => call("Power"), rotate: () => call("Rotate"),
+        text: (text) => call("Text", { text }),
+        setClipboard: (text, paste = false) => call("SetClipboard", { text, paste }),
+        startApp: (pkg) => call("StartApp", { package: pkg }),
+        stopApp: (pkg) => call("StopApp", { package: pkg }),
+        shell: (command, timeout = 30) => call("Shell", { command, timeout }),
+        screenshot: (save = false) => call("Screenshot", { save }),
+        setProxy: (proxy) => call("SetProxy", { proxy }),
+        clearProxy: () => call("ClearProxy"),
+        connectWifi: (ssid, password = "", security = "wpa2") => call("ConnectWifi", { ssid, password, security }),
+        wifiStatus: () => call("WifiStatus"),
+        setLocation: (lat, lng, address = "") => call("SetLocation", { lat, lng, address }),
+        clearLocation: () => call("ClearLocation"),
+      };
+    }
+
+    async function runScript() {
+      const code = document.getElementById("scriptCode").value;
+      const loops = Math.max(1, parseInt(document.getElementById("scriptLoops").value, 10) || 1);
+      const conc = Math.max(1, Math.min(30, parseInt(document.getElementById("scriptConc").value, 10) || 8));
+      const logEl = document.getElementById("scriptLog");
+      const appendLog = (...args) => {
+        const line = `[${new Date().toLocaleTimeString()}] ${args.map((a) => typeof a === "object" ? JSON.stringify(a) : String(a)).join(" ")}`;
+        logEl.textContent += (logEl.textContent ? "\n" : "") + line;
+        logEl.scrollTop = logEl.scrollHeight;
+      };
+      scriptAbort = new AbortController();
+      const signal = scriptAbort.signal;
+      document.getElementById("runScriptBtn").disabled = true;
+      document.getElementById("stopScriptBtn").disabled = false;
+      logEl.textContent = "";
+
+      const sleep = (ms) => new Promise((resolve, reject) => {
+        if (signal.aborted) return reject(new Error("脚本已停止"));
+        const t = setTimeout(resolve, ms);
+        signal.addEventListener("abort", () => { clearTimeout(t); reject(new Error("脚本已停止")); }, { once: true });
+      });
+      const rand = (min, max) => Math.floor(min + Math.random() * (max - min + 1));
+      const randFloat = (min, max) => min + Math.random() * (max - min);
+      const devs = targetDevices().map((d) => makeDevHandle(d, appendLog, signal));
+      const eachDevice = async (fn, opts = {}) => {
+        const limit = opts.concurrency || conc;
+        let idx = 0;
+        const workers = Array.from({ length: Math.min(limit, devs.length) }, async () => {
+          while (idx < devs.length) {
+            if (signal.aborted) throw new Error("脚本已停止");
+            const cur = devs[idx++];
+            await fn(cur);
+          }
+        });
+        await Promise.all(workers);
+      };
+      const clusterApi = {
+        list: () => clusters,
+        devices: (cid) => allDevices().filter((d) => (!cid || d.clusterId === cid) && d.state === "device").map((d) => makeDevHandle(d, appendLog, signal)),
+        device: (cid, did) => {
+          const found = allDevices().find((d) => d.clusterId === cid && (d.deviceId === did || d.serial === did || d.hardwareSerial === did));
+          if (!found) throw new Error(`未找到设备 ${cid}/${did}`);
+          return makeDevHandle(found, appendLog, signal);
+        },
+        dispatch: (cid, req) => dispatchRpc(cid, req),
+      };
+
+      try {
+        const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
+        const fn = new AsyncFn("devices", "eachDevice", "cluster", "sleep", "rand", "randFloat", "log", code);
+        for (let i = 1; i <= loops; i++) {
+          if (signal.aborted) break;
+          if (loops > 1) appendLog(`=== 第 ${i}/${loops} 轮执行 ===`);
+          await fn(devs, eachDevice, clusterApi, sleep, rand, randFloat, appendLog);
+        }
+        appendLog("✓ 脚本运行完成");
+        toast("JS 脚本执行完成", "ok");
+      } catch (e) {
+        appendLog("✗ " + String(e.message || e));
+        toast("脚本终止: " + String(e.message || e), "err");
+      } finally {
+        document.getElementById("runScriptBtn").disabled = false;
+        document.getElementById("stopScriptBtn").disabled = true;
+        scriptAbort = null;
+      }
+    }
+
+    // ---- Ops & Helpers ----
+    function renderNodesTable() {
+      const tb = document.getElementById("nodesTableBody");
+      tb.innerHTML = clusters.map((c) => `<tr>
+        <td class="mono"><strong>${escapeHtml(c.clusterId)}</strong></td>
+        <td>${escapeHtml(c.clusterName)}</td>
+        <td><span class="tag cluster">${c.isLocal ? "主控中心 (Hub)" : "远端工作节点 (Agent)"}</span></td>
+        <td><span class="dot ${c.online ? "ok" : ""}"></span> ${c.online ? "在线" : "离线"}</td>
+        <td class="mono" style="color:var(--text-dim)">${escapeHtml(c.remoteAddr)}</td>
+        <td>${c.onlineCount} / ${c.deviceCount}</td>
+        <td>${c.mirroringCount}</td>
+      </tr>`).join("");
+    }
+
+    async function batchAction(action) {
+      const devs = targetDevices();
+      if (devs.length === 0) return toast("没有在线目标设备", "err");
+      await sendToTargets(devs, { action });
+      toast(`已下发 ${action} 到 ${devs.length} 台设备`, "ok");
+    }
+    async function runOps(label, req) {
+      const devs = targetDevices();
+      if (devs.length === 0) return toast("没有在线目标设备", "err");
+      const byCluster = new Map();
+      for (const d of devs) {
+        if (!byCluster.has(d.clusterId)) byCluster.set(d.clusterId, []);
+        byCluster.get(d.clusterId).push(d.deviceId);
+      }
+      const out = {};
+      for (const [cid, ids] of byCluster.entries()) {
+        try { out[cid] = await dispatchRpc(cid, Object.assign({}, req, { devices: ids })); }
+        catch (e) { out[cid] = { error: String(e) }; }
+      }
+      document.getElementById("opsLog").textContent = `[${new Date().toLocaleTimeString()}] ${label}:\n` + JSON.stringify(out, null, 2);
+      toast(`${label} 完成`, "ok");
+    }
+    function runOpsShell() { const c = document.getElementById("opsShellInput").value.trim(); if (c) runOps("批量 Shell", { action: "Shell", command: c }); }
+    function runOpsApp(act) { const p = document.getElementById("opsPkgInput").value.trim(); if (p) runOps(act, { action: act, package: p }); }
+    function runOpsText() { const t = document.getElementById("opsTextInput").value.trim(); if (t) runOps("批量文本", { action: "Text", text: t }); }
+
+    function selectCluster(cid) { activeClusterId = cid; renderAll(); }
+    function toggleSelect(k) { if (selectedKeys.has(k)) selectedKeys.delete(k); else selectedKeys.add(k); renderAll(); }
+    function escapeHtml(s) { return String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+    function escapeAttr(s) { return String(s || "").replace(/'/g, "\\'"); }
+
+    function toggleSync() {
+      syncControl = !syncControl;
+      const txt = `⚡ 群控同步：${syncControl ? "已开启" : "关"}`;
+      for (const id of ["wallSyncBtn", "masterSyncBtn"]) {
+        const b = document.getElementById(id);
+        b.textContent = txt;
+        b.classList.toggle("btn-sync", syncControl);
+      }
+    }
+
+    async function doLogin(token) {
+      const errEl = document.getElementById("loginError");
+      errEl.textContent = "";
+      try {
+        authToken = token.trim();
+        const res = await apiFetch("/api/auth/login", { method: "POST", body: JSON.stringify({ token: authToken }) });
+        if (!res.ok) throw new Error(res.error || "Token 无效");
+        sessionStorage.setItem("mh_admin_token", authToken);
+        document.getElementById("loginView").classList.add("hidden");
+        document.getElementById("appView").classList.remove("hidden");
+        if (!HAS_WEBCODECS) document.getElementById("webcodecsWarn").classList.remove("hidden");
+        await refreshClusters();
+        clearInterval(pollTimer);
+        pollTimer = setInterval(refreshClusters, 3000);
+      } catch (e) {
+        errEl.textContent = "登录失败: " + String(e.message || e);
+      }
+    }
+
+    function logout() {
+      clearInterval(pollTimer);
+      closeMaster();
+      for (const c of activeStreams.values()) c.destroy();
+      activeStreams.clear();
+      sessionStorage.removeItem("mh_admin_token");
+      authToken = "";
+      document.getElementById("appView").classList.add("hidden");
+      document.getElementById("loginView").classList.remove("hidden");
+    }
+
+    // ---- Init Event Bindings ----
+    document.getElementById("loginBtn").onclick = () => doLogin(document.getElementById("tokenInput").value);
+    document.getElementById("tokenInput").onkeydown = (e) => { if (e.key === "Enter") doLogin(e.target.value); };
+    document.getElementById("logoutBtn").onclick = logout;
+    document.getElementById("refreshBtn").onclick = refreshClusters;
+    document.getElementById("searchInput").oninput = (e) => { searchQuery = e.target.value; renderAll(); };
+    document.querySelectorAll("[data-tf]").forEach((btn) => {
+      btn.onclick = () => {
+        transportFilter = btn.dataset.tf;
+        document.querySelectorAll("[data-tf]").forEach((b) => b.classList.toggle("btn-primary", b === btn));
+        renderAll();
+      };
+    });
+    document.getElementById("selAllBtn").onclick = () => {
+      visibleDevices().filter((d) => d.state === "device").forEach((d) => selectedKeys.add(devKey(d)));
+      renderAll();
+    };
+    document.getElementById("selInvBtn").onclick = () => {
+      visibleDevices().filter((d) => d.state === "device").forEach((d) => {
+        const k = devKey(d);
+        if (selectedKeys.has(k)) selectedKeys.delete(k); else selectedKeys.add(k);
+      });
+      renderAll();
+    };
+    document.getElementById("selClrBtn").onclick = () => { selectedKeys.clear(); renderAll(); };
+    document.getElementById("colSlider").oninput = (e) => { wallCols = Number(e.target.value); document.getElementById("colVal").textContent = wallCols; renderWall(); };
+    document.getElementById("wallSyncBtn").onclick = toggleSync;
+    document.getElementById("masterSyncBtn").onclick = toggleSync;
+    document.getElementById("wallStartBtn").onclick = () => {
+      const devs = targetDevices();
+      if (devs.length === 0) return toast("没有在线设备", "err");
+      devs.forEach((d) => startTileStream(devKey(d)));
+      toast(`已开启 ${devs.length} 台设备远程投屏`, "ok");
+    };
+    document.getElementById("wallStopBtn").onclick = () => {
+      targetDevices().forEach((d) => stopTileStream(devKey(d)));
+      toast("已断开所选设备投屏流", "info");
+    };
+    document.getElementById("masterTextInput").onkeydown = (e) => { if (e.key === "Enter") sendMasterText(); };
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && masterDev) closeMaster(); });
+
+    document.querySelectorAll(".nav-tab").forEach((t) => {
+      t.onclick = () => {
+        document.querySelectorAll(".nav-tab").forEach((x) => x.classList.toggle("active", x === t));
+        ["wall", "scripts", "ops"].forEach((id) => document.getElementById("tab-" + id).classList.toggle("hidden", t.dataset.tab !== id));
+      };
+    });
+
+    const presetEl = document.getElementById("scriptPreset");
+    SCRIPT_TEMPLATES.forEach((t, i) => {
+      const o = document.createElement("option"); o.value = i; o.textContent = t.name; presetEl.appendChild(o);
+    });
+    document.getElementById("scriptCode").value = SCRIPT_TEMPLATES[0].code;
+    presetEl.onchange = () => { document.getElementById("scriptCode").value = SCRIPT_TEMPLATES[Number(presetEl.value)].code; };
+    document.getElementById("runScriptBtn").onclick = runScript;
+    document.getElementById("stopScriptBtn").onclick = () => scriptAbort?.abort();
+
+    if (authToken) {
+      document.getElementById("tokenInput").value = authToken;
+      doLogin(authToken);
+    }
+  </script>
+</body>
+</html>

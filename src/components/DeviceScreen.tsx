@@ -13,6 +13,7 @@ interface DeviceScreenProps {
   isMaster?: boolean;
   statusMessage?: string;
   onClickNonInteractive?: () => void;
+  onDoubleClickExpand?: () => void;
   onStartMirror?: () => void;
 }
 
@@ -31,6 +32,7 @@ export const DeviceScreen: React.FC<DeviceScreenProps> = ({
   isMaster = false,
   statusMessage,
   onClickNonInteractive,
+  onDoubleClickExpand,
   onStartMirror,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -112,7 +114,9 @@ export const DeviceScreen: React.FC<DeviceScreenProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!active) return;
     if (!interactive) {
-      onClickNonInteractive?.();
+      if (e.button === 0 && e.detail === 1) {
+        onClickNonInteractive?.();
+      }
       return;
     }
     if (e.button === 2) {
@@ -170,6 +174,14 @@ export const DeviceScreen: React.FC<DeviceScreenProps> = ({
     }
   };
 
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (isMaster || !onDoubleClickExpand) return;
+    // Do not hijack double-click on overlay action buttons
+    if ((e.target as HTMLElement)?.closest("button")) return;
+    draggingRef.current = false;
+    onDoubleClickExpand();
+  };
+
   return (
     <div
       style={{
@@ -180,12 +192,14 @@ export const DeviceScreen: React.FC<DeviceScreenProps> = ({
         alignItems: "center",
         justifyContent: "center",
       }}
+      title={!isMaster ? "双击小屏放大高清主控" : undefined}
+      onDoubleClick={handleDoubleClick}
     >
       <canvas
         ref={canvasRef}
         tabIndex={interactive ? 0 : -1}
         className="screen-canvas"
-        style={{ cursor: active ? (interactive ? "crosshair" : "pointer") : "default" }}
+        style={{ cursor: active ? (interactive ? "crosshair" : "pointer") : "pointer" }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -211,8 +225,19 @@ export const DeviceScreen: React.FC<DeviceScreenProps> = ({
           {!active ? (
             <>
               <div style={{ fontSize: 12 }}>未开启投屏</div>
+              {!isMaster && (
+                <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                  双击小屏可直接放大主控
+                </div>
+              )}
               {onStartMirror && (
-                <button className="btn btn-sm btn-primary" onClick={onStartMirror}>
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onStartMirror();
+                  }}
+                >
                   开始投屏
                 </button>
               )}
@@ -223,7 +248,13 @@ export const DeviceScreen: React.FC<DeviceScreenProps> = ({
                 {statusMessage || detail || "投屏流已中断"}
               </div>
               {onStartMirror && (
-                <button className="btn btn-sm" onClick={onStartMirror}>
+                <button
+                  className="btn btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onStartMirror();
+                  }}
+                >
                   重新连接
                 </button>
               )}

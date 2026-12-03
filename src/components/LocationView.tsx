@@ -16,6 +16,7 @@ import type {
   SavedRegion,
 } from "../types";
 import { InteractiveMap, type DeviceMapPin } from "./InteractiveMap";
+import { deviceDisplayName } from "../lib/deviceUtils";
 
 interface LocationViewProps {
   devices: DeviceInfo[];
@@ -221,7 +222,7 @@ export const LocationView: React.FC<LocationViewProps> = ({
       if (!loc || (!loc.lat && !loc.lng)) return;
       out.push({
         serial: d.serial,
-        label: `#${idx + 1} ${aliases[d.serial] || d.model || d.serial}`,
+        label: `#${idx + 1} ${deviceDisplayName(d, aliases)}`,
         shortTag: `D${idx + 1}`,
         lat: loc.lat,
         lng: loc.lng,
@@ -1150,7 +1151,7 @@ export const LocationView: React.FC<LocationViewProps> = ({
                       const loc = locations[d.serial] || { lat: 0, lng: 0, address: "" };
                       const act = activeLocs[d.serial];
                       const online = d.state === "device";
-                      const name = aliases[d.serial] || d.model || d.serial;
+                      const name = deviceDisplayName(d, aliases);
 
                       return (
                         <tr key={d.serial}>

@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "mirrorhub"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2125,6 +2125,7 @@ dependencies = [
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

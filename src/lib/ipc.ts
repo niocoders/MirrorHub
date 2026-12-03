@@ -6,6 +6,8 @@ import type {
   AdbKeyImportResult,
   AdbKeyStatus,
   AiConfig,
+  ClusterConfig,
+  ClusterInfo,
   EnvInfo,
   GeneratedAddress,
   GeoSearchItem,
@@ -214,6 +216,18 @@ export async function updaterInstall(params: {
     assetName: params.assetName,
     assetSize: params.assetSize,
   });
+}
+
+export async function clusterGetInfo(): Promise<ClusterInfo> {
+  return invoke<ClusterInfo>("cluster_get_info");
+}
+
+export async function clusterSaveConfig(config: ClusterConfig): Promise<ClusterInfo> {
+  return invoke<ClusterInfo>("cluster_save_config", { config });
+}
+
+export async function clusterDispatch<T = unknown>(req: Record<string, unknown>): Promise<T> {
+  return invoke<T>("cluster_dispatch", { req });
 }
 
 export async function copyToHostClipboard(text: string): Promise<void> {

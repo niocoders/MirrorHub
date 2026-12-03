@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiCall } from "../lib/ipc";
+import { deviceDisplayName } from "../lib/deviceUtils";
 import type { DeviceInfo, ProxyConfig, WifiPreset } from "../types";
 
 interface NetworkProxyViewProps {
@@ -616,7 +617,7 @@ export const NetworkProxyView: React.FC<NetworkProxyViewProps> = ({
                         const sysProxy = systemProxies[d.serial];
                         const test = testResults[d.serial];
                         const online = d.state === "device";
-                        const name = aliases[d.serial] || d.model || d.serial;
+                        const name = deviceDisplayName(d, aliases);
                         const forceBridge = cfg.scheme === "socks5" || !!cfg.username.trim();
 
                         return (
@@ -912,7 +913,7 @@ export const NetworkProxyView: React.FC<NetworkProxyViewProps> = ({
                     <tbody>
                       {devices.map((d, idx) => {
                         const row = wifiRows[d.serial];
-                        const name = aliases[d.serial] || d.model || d.serial;
+                        const name = deviceDisplayName(d, aliases);
                         return (
                           <tr key={d.serial}>
                             <td>

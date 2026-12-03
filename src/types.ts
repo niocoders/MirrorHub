@@ -37,7 +37,19 @@ export interface DeviceGroup {
   id: string;
   name: string;
   serials: string[];
+  color?: string;
 }
+
+export type SortMode =
+  | "custom"
+  | "name_asc"
+  | "name_desc"
+  | "transport_usb"
+  | "transport_wifi"
+  | "battery_desc"
+  | "mirror_first";
+
+export type StatusFilter = "all" | "online" | "mirroring" | "offline";
 
 export interface PhraseItem {
   id: string;
@@ -88,6 +100,9 @@ export interface AppSettings {
   autoReconnect?: boolean;
   autoCheckUpdate?: boolean;
   masterWide?: boolean;
+  masterSize?: "normal" | "wide" | "fullscreen";
+  sortMode?: SortMode;
+  sidebarCollapsed?: boolean;
   qualityVersion?: number;
 }
 
@@ -230,9 +245,84 @@ export interface SavedRegion {
   createdAt: string;
 }
 
+export interface ClusterConfig {
+  clusterId: string;
+  clusterName: string;
+  mode: "hub" | "agent";
+  remoteEnabled: boolean;
+  listenPort: number;
+  adminToken: string;
+  hubUrl: string;
+  hubToken: string;
+}
+
+export interface ClusterDeviceInfo {
+  clusterId: string;
+  clusterName: string;
+  deviceId: string;
+  serial: string;
+  hardwareSerial: string;
+  name: string;
+  model: string;
+  brand: string;
+  android: string;
+  sdk: number;
+  transport: string;
+  state: string;
+  battery: number;
+  wlanIp: string;
+  dualConnected: boolean;
+  mirroring?: string | null;
+  groups: string[];
+}
+
+export interface ClusterNodeSnapshot {
+  clusterId: string;
+  clusterName: string;
+  isLocal: boolean;
+  online: boolean;
+  remoteAddr: string;
+  connectedAt: string;
+  deviceCount: number;
+  onlineCount: number;
+  mirroringCount: number;
+  devices: ClusterDeviceInfo[];
+}
+
+export interface AgentLinkStatus {
+  active: boolean;
+  connected: boolean;
+  hubUrl: string;
+  lastError: string;
+  connectedAt: string;
+}
+
+export interface ClusterInfo {
+  config: ClusterConfig;
+  lanIp: string;
+  boundPort: number;
+  adminUrl: string;
+  localAdminUrl: string;
+  agentWsUrl: string;
+  agentStatus: AgentLinkStatus;
+  clusters: ClusterNodeSnapshot[];
+}
+
+export interface UserScript {
+  id: string;
+  name: string;
+  description?: string;
+  code: string;
+  updatedAt?: string;
+}
+
 export interface StoreData {
   aliases?: Record<string, string>;
+  deviceIds?: Record<string, string>;
   groups?: DeviceGroup[];
+  deviceOrder?: string[];
+  scripts?: UserScript[];
+  clusterConfig?: ClusterConfig;
   phrases?: PhraseGroup[];
   tasks?: ScheduledTask[];
   settings?: Partial<AppSettings>;

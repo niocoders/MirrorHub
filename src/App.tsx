@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   apiCall,
+  clusterGetInfo,
   copyToHostClipboard,
   getEnvInfo,
   getWsInfo,
@@ -10,12 +11,24 @@ import {
   taskStatus,
   updaterCheck,
 } from "./lib/ipc";
+import {
+  deviceDisplayName,
+  deviceKey,
+  deviceMatchesGroup,
+  GROUP_COLORS,
+  moveKeyInOrder,
+  reorderKeys,
+  sortDevices,
+} from "./lib/deviceUtils";
 import { AdbKeyModal } from "./components/AdbKeyModal";
 import { ApiSettingsView } from "./components/ApiSettingsView";
 import { BatchOpsView } from "./components/BatchOpsView";
+import { ClusterView } from "./components/ClusterView";
+import { GroupManagerModal } from "./components/GroupManagerModal";
 import { LocationView } from "./components/LocationView";
 import { NetworkProxyView } from "./components/NetworkProxyView";
 import { PhrasesView } from "./components/PhrasesView";
+import { DEFAULT_USER_SCRIPTS, ScriptsView } from "./components/ScriptsView";
 import { Sidebar } from "./components/Sidebar";
 import { TasksView } from "./components/TasksView";
 import { UpdateModal } from "./components/UpdateModal";
@@ -26,6 +39,7 @@ import {
   DEFAULT_SETTINGS,
   type AiConfig,
   type AppSettings,
+  type ClusterInfo,
   type DeviceGroup,
   type DeviceInfo,
   type DeviceLocationConfig,
@@ -37,13 +51,25 @@ import {
   type QualityPreset,
   type SavedRegion,
   type ScheduledTask,
+  type SortMode,
+  type StatusFilter,
   type TaskLogEntry,
   type UpdateInfo,
+  type UserScript,
   type WifiPreset,
   type WsInfo,
 } from "./types";
 
-type TabKey = "wall" | "batch" | "network" | "location" | "phrases" | "tasks" | "api";
+type TabKey =
+  | "wall"
+  | "scripts"
+  | "cluster"
+  | "batch"
+  | "network"
+  | "location"
+  | "phrases"
+  | "tasks"
+  | "api";
 
 interface ClipboardLog {
   time: string;
@@ -58,10 +84,19 @@ export const App: React.FC = () => {
   const [selectedSerials, setSelectedSerials] = useState<Set<string>>(new Set());
   const [focusedSerial, setFocusedSerial] = useState<string | null>(null);
   const [syncControl, setSyncControl] = useState<boolean>(false);
-  const [activeGroupId, setActiveGroupId] = useState<string>("all");
 
+  // Global group & filter state (shared across Sidebar, WallView, Network, Location, Batch, Phrases, Scripts)
+  const [activeGroupId, setActiveGroupId] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [transportFilter, setTransportFilter] = useState<"all" | "usb" | "wifi">("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+
+  // Persisted workspace data
   const [aliases, setAliases] = useState<Record<string, string>>({});
+  const [deviceIds, setDeviceIds] = useState<Record<string, string>>({});
   const [groups, setGroups] = useState<DeviceGroup[]>([]);
+  const [deviceOrder, setDeviceOrder] = useState<string[]>([]);
+  const [scripts, setScripts] = useState<UserScript[]>(DEFAULT_USER_SCRIPTS);
   const [phraseGroups, setPhraseGroups] = useState<PhraseGroup[]>(DEFAULT_PHRASE_GROUPS);
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [proxies, setProxies] = useState<Record<string, ProxyConfig>>({});
@@ -77,10 +112,14 @@ export const App: React.FC = () => {
     streamBaseUrl: "ws://127.0.0.1:22221/stream",
   });
   const [envInfo, setEnvInfo] = useState<EnvInfo | null>(null);
+  const [clusterInfo, setClusterInfo] = useState<ClusterInfo | null>(null);
   const [runningTaskIds, setRunningTaskIds] = useState<string[]>([]);
   const [taskLogs, setTaskLogs] = useState<TaskLogEntry[]>([]);
   const [clipboardLogs, setClipboardLogs] = useState<ClipboardLog[]>([]);
+
   const [keyModalOpen, setKeyModalOpen] = useState<boolean>(false);
+  const [groupModalOpen, setGroupModalOpen] = useState<boolean>(false);
+  const [groupModalInitialId, setGroupModalInitialId] = useState<string | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [toast, setToast] = useState<{ msg: string; level: "info" | "ok" | "error" } | null>(null);
@@ -97,22 +136,35 @@ export const App: React.FC = () => {
     }, 3200);
   }, []);
 
-  // Load persisted store, initial WS/Env info, and subscribe to backend Tauri events.
+  const refreshClusterInfo = useCallback(async () => {
+    try {
+      const info = await clusterGetInfo();
+      setClusterInfo(info);
+    } catch {
+      // ignore in browser preview
+    }
+  }, []);
+
+  // Load persisted store, initial WS/Env/Cluster info, and subscribe to backend Tauri events.
   useEffect(() => {
     let active = true;
     const unlisteners: (() => void)[] = [];
 
     (async () => {
       try {
-        const [st, ws, env, tstat] = await Promise.all([
+        const [st, ws, env, tstat, clInfo] = await Promise.all([
           storeGetAll(),
           getWsInfo(),
           getEnvInfo(),
           taskStatus(),
+          clusterGetInfo().catch(() => null),
         ]);
         if (!active) return;
         if (st.aliases) setAliases(st.aliases);
+        if (st.deviceIds) setDeviceIds(st.deviceIds);
         if (st.groups) setGroups(st.groups);
+        if (st.deviceOrder) setDeviceOrder(st.deviceOrder);
+        if (st.scripts && st.scripts.length > 0) setScripts(st.scripts);
         if (st.phrases && st.phrases.length > 0) setPhraseGroups(st.phrases);
         if (st.tasks) setTasks(st.tasks);
         if (st.proxies) setProxies(st.proxies);
@@ -143,6 +195,7 @@ export const App: React.FC = () => {
         }
         setWsInfo(ws);
         setEnvInfo(env);
+        if (clInfo) setClusterInfo(clInfo);
         setRunningTaskIds(tstat.running);
         setTaskLogs(tstat.logs);
 
@@ -164,7 +217,6 @@ export const App: React.FC = () => {
       unlisteners.push(
         await listenEvent<DeviceInfo[]>("devices", (list) => {
           setDevices((prevDevices) => {
-            // Migrate focusedSerial & selectedSerials seamlessly if a physical device switched USB <-> Wi-Fi
             const oldBySerial = new Map(prevDevices.map((d) => [d.serial, d]));
             const newByHw = new Map(list.map((d) => [d.hardwareSerial || d.serial, d]));
             const onlineSet = new Set(list.filter((d) => d.state === "device").map((d) => d.serial));
@@ -231,6 +283,18 @@ export const App: React.FC = () => {
       );
 
       unlisteners.push(
+        await listenEvent("cluster-updated", () => {
+          refreshClusterInfo();
+        })
+      );
+
+      unlisteners.push(
+        await listenEvent("cluster-agent-status", () => {
+          refreshClusterInfo();
+        })
+      );
+
+      unlisteners.push(
         await listenEvent<{ serial: string; text: string }>("device-clipboard", ({ serial, text }) => {
           setClipboardLogs((prev) => [
             { time: new Date().toLocaleTimeString(), source: serial, text },
@@ -265,7 +329,15 @@ export const App: React.FC = () => {
       active = false;
       unlisteners.forEach((u) => u());
     };
-  }, [showToast]);
+  }, [showToast, refreshClusterInfo]);
+
+  // Periodically refresh cluster snapshot while viewing Cluster or Scripts tab
+  useEffect(() => {
+    if (tab !== "cluster" && tab !== "scripts") return;
+    refreshClusterInfo();
+    const id = window.setInterval(refreshClusterInfo, 4000);
+    return () => window.clearInterval(id);
+  }, [tab, refreshClusterInfo]);
 
   // Automatic update check on startup
   useEffect(() => {
@@ -284,6 +356,38 @@ export const App: React.FC = () => {
     }, 2500);
     return () => clearTimeout(timer);
   }, [showToast]);
+
+  // Esc key closes modals or exits fullscreen/focused master pane
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (groupModalOpen) {
+        setGroupModalOpen(false);
+        return;
+      }
+      if (keyModalOpen) {
+        setKeyModalOpen(false);
+        return;
+      }
+      if (updateModalOpen) {
+        setUpdateModalOpen(false);
+        return;
+      }
+      if (settingsRef.current.masterSize === "fullscreen") {
+        setSettings((prev) => {
+          const next = { ...prev, masterSize: "normal" as const };
+          storeSet("settings", next).catch(() => {});
+          return next;
+        });
+        return;
+      }
+      if (focusedSerial) {
+        setFocusedSerial(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [groupModalOpen, keyModalOpen, updateModalOpen, focusedSerial]);
 
   const startMirror = useCallback(
     async (serials: string[], profile: MirrorProfile, overrideQuality?: QualityPreset) => {
@@ -307,7 +411,6 @@ export const App: React.FC = () => {
     [showToast]
   );
 
-  /** Update a quality profile and immediately hot-reload active streams using it. */
   const handleApplyQuality = useCallback(
     async (profile: MirrorProfile, quality: QualityPreset) => {
       setSettings((prev) => {
@@ -367,11 +470,6 @@ export const App: React.FC = () => {
     [showToast]
   );
 
-  /**
-   * Dual-stream quality orchestration (key for 30-80 device walls):
-   * Focusing a device upgrades it to Main (HD 60fps); unfocusing downgrades
-   * the previous focused device back to Thumb (low bitrate preview) if still running.
-   */
   const handleFocusDevice = useCallback(
     (nextSerial: string | null) => {
       const prevSerial = focusedSerial;
@@ -397,27 +495,59 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const handleRenameDevice = useCallback((serial: string, alias: string) => {
+  const handleRenameDevice = useCallback((key: string, alias: string) => {
     setAliases((prev) => {
       const next = { ...prev };
-      if (alias) next[serial] = alias;
-      else delete next[serial];
+      if (alias) next[key] = alias;
+      else delete next[key];
       storeSet("aliases", next).catch(() => {});
       return next;
     });
   }, []);
 
-  const handleCreateGroup = useCallback(
-    (name: string, serials: string[]) => {
-      const g: DeviceGroup = { id: `g-${Date.now()}`, name, serials };
-      setGroups((prev) => {
-        const next = [...prev, g];
-        storeSet("groups", next).catch(() => {});
-        return next;
-      });
-      showToast(`已创建分组「${name}」`, "ok");
+  const handleBatchRename = useCallback((updates: Record<string, string>) => {
+    setAliases((prev) => {
+      const next = { ...prev, ...updates };
+      storeSet("aliases", next).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleSaveDeviceIds = useCallback((next: Record<string, string>) => {
+    setDeviceIds(next);
+    storeSet("deviceIds", next).catch(() => {});
+  }, []);
+
+  const handleSaveGroups = useCallback(
+    (next: DeviceGroup[]) => {
+      setGroups(next);
+      storeSet("groups", next).catch(() => {});
+      if (
+        activeGroupId !== "all" &&
+        activeGroupId !== "ungrouped" &&
+        !next.some((g) => g.id === activeGroupId)
+      ) {
+        setActiveGroupId("all");
+      }
     },
-    [showToast]
+    [activeGroupId]
+  );
+
+  const handleCreateGroup = useCallback(
+    (name: string, keys: string[]) => {
+      const g: DeviceGroup = {
+        id: `g-${Date.now()}`,
+        name,
+        color: GROUP_COLORS[groups.length % GROUP_COLORS.length],
+        serials: Array.from(new Set(keys)),
+      };
+      const next = [...groups, g];
+      setGroups(next);
+      storeSet("groups", next).catch(() => {});
+      setActiveGroupId(g.id);
+      showToast(`已创建分组「${name}」（${g.serials.length} 台）并切换查看`, "ok");
+    },
+    [groups, showToast]
   );
 
   const handleDeleteGroup = useCallback(
@@ -432,17 +562,212 @@ export const App: React.FC = () => {
     [activeGroupId]
   );
 
-  const handleAssignToGroup = useCallback(
-    (groupId: string, serials: string[]) => {
-      setGroups((prev) => {
-        const next = prev.map((g) => (g.id === groupId ? { ...g, serials } : g));
-        storeSet("groups", next).catch(() => {});
-        return next;
-      });
-      showToast(`已更新分组设备 (${serials.length} 台)`, "ok");
+  const handleAddSelectedToGroup = useCallback(
+    (groupId: string) => {
+      const selectedKeys = devices
+        .filter((d) => selectedSerials.has(d.serial))
+        .map((d) => deviceKey(d));
+      if (selectedKeys.length === 0) return;
+      const target = groups.find((g) => g.id === groupId);
+      if (!target) return;
+      const merged = Array.from(new Set([...target.serials, ...selectedKeys]));
+      const next = groups.map((g) => (g.id === groupId ? { ...g, serials: merged } : g));
+      setGroups(next);
+      storeSet("groups", next).catch(() => {});
+      showToast(`已将 ${selectedKeys.length} 台设备加入「${target.name}」`, "ok");
     },
-    [showToast]
+    [devices, selectedSerials, groups, showToast]
   );
+
+  const handleRemoveFromActiveGroup = useCallback(
+    (key: string) => {
+      if (activeGroupId === "all" || activeGroupId === "ungrouped") return;
+      const targetDev = devices.find((d) => deviceKey(d) === key);
+      const dropKeys = new Set(
+        [key, targetDev?.serial, targetDev?.usbSerial, targetDev?.wifiSerial].filter(
+          (x): x is string => !!x
+        )
+      );
+      const next = groups.map((g) =>
+        g.id === activeGroupId
+          ? { ...g, serials: g.serials.filter((s) => !dropKeys.has(s)) }
+          : g
+      );
+      setGroups(next);
+      storeSet("groups", next).catch(() => {});
+      showToast("已将该设备移出当前分组", "info");
+    },
+    [activeGroupId, devices, groups, showToast]
+  );
+
+  // ---- Ordering & Global Filtering (drives ALL tabs!) ----
+  const sortMode: SortMode = settings.sortMode || "custom";
+
+  const activeGroupObj = useMemo(
+    () =>
+      activeGroupId !== "all" && activeGroupId !== "ungrouped"
+        ? groups.find((g) => g.id === activeGroupId) || null
+        : null,
+    [groups, activeGroupId]
+  );
+
+  // Global sorted list of all devices (used by GroupManagerModal and as base order)
+  const orderedAllDevices = useMemo(
+    () => sortDevices(devices, deviceOrder, sortMode, aliases, mirrorStates),
+    [devices, deviceOrder, sortMode, aliases, mirrorStates]
+  );
+
+  // Strictly filtered & ordered list shown on EVERY page (Wall / Batch / Network / Location / Phrases / Scripts)
+  const visibleDevices = useMemo(() => {
+    // 1. Group filter
+    let subset = devices;
+    if (activeGroupId === "ungrouped") {
+      subset = devices.filter((d) => !groups.some((g) => deviceMatchesGroup(d, g)));
+    } else if (activeGroupObj) {
+      subset = devices.filter((d) => deviceMatchesGroup(d, activeGroupObj));
+    }
+
+    // 2. Transport, Status & Search filter
+    const q = searchQuery.trim().toLowerCase();
+    subset = subset.filter((d) => {
+      if (transportFilter !== "all" && d.transport !== transportFilter) return false;
+      const isOnline = d.state === "device";
+      const isMirroring = mirrorStates[d.serial]?.state === "running";
+      if (statusFilter === "online" && !isOnline) return false;
+      if (statusFilter === "mirroring" && !isMirroring) return false;
+      if (statusFilter === "offline" && isOnline) return false;
+      if (!q) return true;
+      const name = deviceDisplayName(d, aliases).toLowerCase();
+      const did = (deviceIds[deviceKey(d)] || "").toLowerCase();
+      return (
+        name.includes(q) ||
+        did.includes(q) ||
+        d.serial.toLowerCase().includes(q) ||
+        (d.hardwareSerial || "").toLowerCase().includes(q) ||
+        d.model.toLowerCase().includes(q) ||
+        (d.wlanIp || "").toLowerCase().includes(q)
+      );
+    });
+
+    // 3. Apply ordering (inside a group, respect group's own member order first, then global deviceOrder!)
+    const effectiveOrder = activeGroupObj
+      ? [...activeGroupObj.serials, ...deviceOrder]
+      : deviceOrder;
+    return sortDevices(subset, effectiveOrder, sortMode, aliases, mirrorStates);
+  }, [
+    devices,
+    groups,
+    activeGroupId,
+    activeGroupObj,
+    searchQuery,
+    transportFilter,
+    statusFilter,
+    mirrorStates,
+    aliases,
+    deviceIds,
+    deviceOrder,
+    sortMode,
+  ]);
+
+  // Intersect checked selection with currently visible devices so actions never hit hidden devices!
+  const visibleSelectedSerials = useMemo(() => {
+    const visibleSet = new Set(visibleDevices.map((d) => d.serial));
+    const next = new Set<string>();
+    for (const s of selectedSerials) {
+      if (visibleSet.has(s)) next.add(s);
+    }
+    return next;
+  }, [visibleDevices, selectedSerials]);
+
+  // If user switches groups/filters and focused device is no longer in the visible set, close its focus cleanly
+  useEffect(() => {
+    if (!focusedSerial) return;
+    if (!visibleDevices.some((d) => d.serial === focusedSerial)) {
+      setFocusedSerial(null);
+    }
+  }, [visibleDevices, focusedSerial]);
+
+  const hasActiveFilter =
+    activeGroupId !== "all" ||
+    searchQuery.trim().length > 0 ||
+    transportFilter !== "all" ||
+    statusFilter !== "all";
+
+  const filterSummary = useMemo(() => {
+    if (!hasActiveFilter) return null;
+    const parts: string[] = [];
+    if (activeGroupId === "ungrouped") parts.push("未分组");
+    else if (activeGroupObj) parts.push(`分组「${activeGroupObj.name}」`);
+    if (transportFilter !== "all") parts.push(`通道 ${transportFilter.toUpperCase()}`);
+    if (statusFilter === "online") parts.push("仅在线");
+    else if (statusFilter === "mirroring") parts.push("仅投屏中");
+    else if (statusFilter === "offline") parts.push("离线/未授权");
+    if (searchQuery.trim()) parts.push(`关键词「${searchQuery.trim()}」`);
+    return parts.join(" · ");
+  }, [hasActiveFilter, activeGroupId, activeGroupObj, transportFilter, statusFilter, searchQuery]);
+
+  const handleResetFilters = useCallback(() => {
+    setActiveGroupId("all");
+    setSearchQuery("");
+    setTransportFilter("all");
+    setStatusFilter("all");
+  }, []);
+
+  // Custom drag-and-drop & up/down reorder handler (works both globally and inside active group!)
+  const persistOrderForCurrentView = useCallback(
+    (newVisibleKeys: string[]) => {
+      if (sortMode !== "custom") {
+        handleUpdateSettings({ sortMode: "custom" });
+      }
+      if (activeGroupObj) {
+        // Reorder inside the active group, keeping any offline/filtered group members appended cleanly
+        const visSet = new Set(newVisibleKeys);
+        const remaining = activeGroupObj.serials.filter((s) => !visSet.has(s));
+        const nextSerials = [...newVisibleKeys, ...remaining];
+        const nextGroups = groups.map((g) =>
+          g.id === activeGroupObj.id ? { ...g, serials: nextSerials } : g
+        );
+        setGroups(nextGroups);
+        storeSet("groups", nextGroups).catch(() => {});
+      } else {
+        // Reorder globally while keeping hidden/offline keys in relative position
+        const visSet = new Set(newVisibleKeys);
+        const allKeys = orderedAllDevices.map((d) => deviceKey(d));
+        const hiddenKeys = allKeys.filter((k) => !visSet.has(k));
+        const offlineSaved = deviceOrder.filter(
+          (k) => !visSet.has(k) && !hiddenKeys.includes(k)
+        );
+        const nextOrder = Array.from(new Set([...newVisibleKeys, ...hiddenKeys, ...offlineSaved]));
+        setDeviceOrder(nextOrder);
+        storeSet("deviceOrder", nextOrder).catch(() => {});
+      }
+    },
+    [sortMode, handleUpdateSettings, activeGroupObj, groups, orderedAllDevices, deviceOrder]
+  );
+
+  const handleReorderDevices = useCallback(
+    (fromKey: string, toKey: string) => {
+      const currentKeys = visibleDevices.map((d) => deviceKey(d));
+      const nextKeys = reorderKeys(currentKeys, fromKey, toKey);
+      persistOrderForCurrentView(nextKeys);
+    },
+    [visibleDevices, persistOrderForCurrentView]
+  );
+
+  const handleMoveDevice = useCallback(
+    (key: string, action: "up" | "down" | "top") => {
+      const currentKeys = visibleDevices.map((d) => deviceKey(d));
+      const nextKeys = moveKeyInOrder(currentKeys, key, action);
+      persistOrderForCurrentView(nextKeys);
+    },
+    [visibleDevices, persistOrderForCurrentView]
+  );
+
+  const handleApplySortAsCustom = useCallback(() => {
+    const currentKeys = visibleDevices.map((d) => deviceKey(d));
+    persistOrderForCurrentView(currentKeys);
+    showToast("已将当前排序锁定为自定义顺序", "ok");
+  }, [visibleDevices, persistOrderForCurrentView, showToast]);
 
   const handleSwitchToWifi = useCallback(
     async (serials: string[]) => {
@@ -489,6 +814,11 @@ export const App: React.FC = () => {
     [handleSwitchToWifi]
   );
 
+  const handleSaveScripts = useCallback((next: UserScript[]) => {
+    setScripts(next);
+    storeSet("scripts", next).catch(() => {});
+  }, []);
+
   const handleSavePhrases = useCallback((next: PhraseGroup[]) => {
     setPhraseGroups(next);
     storeSet("phrases", next).catch(() => {});
@@ -524,36 +854,42 @@ export const App: React.FC = () => {
     storeSet("aiConfig", next).catch(() => {});
   }, []);
 
-  const visibleWallDevices = useMemo(() => {
-    if (activeGroupId === "all") return devices;
-    const grp = groups.find((g) => g.id === activeGroupId);
-    if (!grp) return devices;
-    return devices.filter((d) => grp.serials.includes(d.serial));
-  }, [devices, groups, activeGroupId]);
-
   const onlineCount = devices.filter((d) => d.state === "device").length;
   const unauthorizedCount = devices.filter((d) => d.state === "unauthorized").length;
   const mirroringCount = Object.values(mirrorStates).filter((m) => m.state === "running").length;
+  const sidebarCollapsed = !!settings.sidebarCollapsed;
+  const remoteNodeCount = Math.max(0, (clusterInfo?.clusters.length || 1) - 1);
 
   return (
     <div className="app-shell">
       {/* Top Bar */}
       <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">MH</div>
-          <span>MirrorHub 投屏群控</span>
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            className="btn btn-xs"
+            title={sidebarCollapsed ? "展开左侧设备与分组栏" : "收起侧栏以获得更大投屏墙空间"}
+            onClick={() => handleUpdateSettings({ sidebarCollapsed: !sidebarCollapsed })}
+          >
+            {sidebarCollapsed ? "☰" : "◧"}
+          </button>
+          <div className="brand">
+            <div className="brand-mark">MH</div>
+            <span>MirrorHub</span>
+          </div>
         </div>
 
         <nav className="nav-tabs">
           {(
             [
               ["wall", "📱 投屏墙"],
+              ["scripts", "📜 JS脚本"],
+              ["cluster", remoteNodeCount > 0 ? `☁️ 集群(${remoteNodeCount + 1})` : "☁️ 集群后台"],
               ["batch", "⚡ 批量运维"],
-              ["network", "🌐 网络与代理"],
+              ["network", "🌐 网络代理"],
               ["location", "📍 模拟定位"],
               ["phrases", "💬 话术"],
               ["tasks", "🕒 任务"],
-              ["api", "🔌 设置"],
+              ["api", "⚙️ 设置"],
             ] as [TabKey, string][]
           ).map(([key, label]) => (
             <button
@@ -572,7 +908,7 @@ export const App: React.FC = () => {
             title="检查 GitHub 最新版本并一键下载安装"
             onClick={() => setUpdateModalOpen(true)}
           >
-            {updateInfo?.hasUpdate ? `⬆️ 新版 v${updateInfo.latestVersion}` : "⬆️ 更新"}
+            {updateInfo?.hasUpdate ? `⬆️ v${updateInfo.latestVersion}` : "⬆️ 更新"}
           </button>
           <button
             className={`btn btn-sm ${unauthorizedCount > 0 ? "btn-primary" : ""}`}
@@ -582,60 +918,39 @@ export const App: React.FC = () => {
             🔑 密钥{unauthorizedCount > 0 ? ` (${unauthorizedCount})` : ""}
           </button>
           {syncControl && (
-            <span className="pill sync">⚡ 群控同步中 ({selectedSerials.size}台)</span>
+            <span className="pill sync">⚡ 同步 ({visibleSelectedSerials.size})</span>
           )}
           <span className={`pill ${onlineCount > 0 ? "ok" : ""}`}>
             <span className={`dot ${onlineCount > 0 ? "ok" : ""}`} />
             在线 {onlineCount} · 投屏 {mirroringCount}
-          </span>
-          <span className="pill mono" title="本地自动化 WebSocket 接口地址">
-            WS :{wsInfo.port}
           </span>
         </div>
       </header>
 
       {/* Main Split */}
       <div className="body-split">
-        <Sidebar
-          devices={devices}
-          mirrorStates={mirrorStates}
-          aliases={aliases}
-          groups={groups}
-          selectedSerials={selectedSerials}
-          focusedSerial={focusedSerial}
-          activeGroupId={activeGroupId}
-          onSelectGroup={setActiveGroupId}
-          onToggleSelect={(serial) => {
-            setSelectedSerials((prev) => {
-              const next = new Set(prev);
-              if (next.has(serial)) next.delete(serial);
-              else next.add(serial);
-              return next;
-            });
-          }}
-          onSelectMany={(serials) => setSelectedSerials(new Set(serials))}
-          onFocusDevice={handleFocusDevice}
-          onRenameDevice={handleRenameDevice}
-          onCreateGroup={handleCreateGroup}
-          onDeleteGroup={handleDeleteGroup}
-          onAssignToGroup={handleAssignToGroup}
-          onEnableWifi={handleEnableWifi}
-          onSwitchToUsb={(s) => handleSwitchToUsb([s])}
-          onOpenKeyModal={() => setKeyModalOpen(true)}
-        />
-
-        {tab === "wall" && (
-          <WallView
-            devices={visibleWallDevices}
+        {!sidebarCollapsed && (
+          <Sidebar
+            allDevices={orderedAllDevices}
+            visibleDevices={visibleDevices}
             mirrorStates={mirrorStates}
             aliases={aliases}
-            selectedSerials={selectedSerials}
+            deviceIds={deviceIds}
+            groups={groups}
+            selectedSerials={visibleSelectedSerials}
             focusedSerial={focusedSerial}
-            syncControl={syncControl}
-            streamBaseUrl={wsInfo.streamBaseUrl}
-            settings={settings}
-            phraseGroups={phraseGroups}
-            onToggleSync={() => setSyncControl((v) => !v)}
+            activeGroupId={activeGroupId}
+            searchQuery={searchQuery}
+            transportFilter={transportFilter}
+            statusFilter={statusFilter}
+            sortMode={sortMode}
+            hasActiveFilter={hasActiveFilter}
+            onSelectGroup={setActiveGroupId}
+            onSearchChange={setSearchQuery}
+            onTransportFilterChange={setTransportFilter}
+            onStatusFilterChange={setStatusFilter}
+            onSortModeChange={(m) => handleUpdateSettings({ sortMode: m })}
+            onResetFilters={handleResetFilters}
             onToggleSelect={(serial) => {
               setSelectedSerials((prev) => {
                 const next = new Set(prev);
@@ -644,89 +959,204 @@ export const App: React.FC = () => {
                 return next;
               });
             }}
+            onSelectMany={(serials) => setSelectedSerials(new Set(serials))}
             onFocusDevice={handleFocusDevice}
-            onStartMirror={startMirror}
-            onStopMirror={stopMirror}
-            onSwitchToWifi={handleSwitchToWifi}
-            onSwitchToUsb={handleSwitchToUsb}
-            onApplyQuality={handleApplyQuality}
-            onUpdateSettings={handleUpdateSettings}
-            onToast={showToast}
+            onRenameDevice={handleRenameDevice}
+            onCreateGroup={handleCreateGroup}
+            onDeleteGroup={handleDeleteGroup}
+            onAddSelectedToGroup={handleAddSelectedToGroup}
+            onRemoveFromActiveGroup={handleRemoveFromActiveGroup}
+            onOpenGroupModal={(gid) => {
+              setGroupModalInitialId(gid ?? null);
+              setGroupModalOpen(true);
+            }}
+            onReorderDevices={handleReorderDevices}
+            onMoveDevice={handleMoveDevice}
+            onApplySortAsCustom={handleApplySortAsCustom}
+            onEnableWifi={handleEnableWifi}
+            onSwitchToUsb={(s) => handleSwitchToUsb([s])}
+            onOpenKeyModal={() => setKeyModalOpen(true)}
           />
         )}
 
-        {tab === "batch" && (
-          <BatchOpsView
-            devices={devices}
-            selectedSerials={selectedSerials}
-            onToast={showToast}
-          />
-        )}
+        <div className="workspace">
+          {/* Global filter context bar for secondary device pages */}
+          {filterSummary &&
+            tab !== "wall" &&
+            tab !== "scripts" &&
+            tab !== "api" &&
+            tab !== "tasks" && (
+              <div className="filter-banner">
+                <div className="row" style={{ gap: 8 }}>
+                  <span>🔍 当前页面仅展示与操作：{filterSummary}</span>
+                  <span className="tag">
+                    {visibleDevices.length} / {devices.length} 台
+                  </span>
+                </div>
+                <button className="btn btn-xs btn-primary" onClick={handleResetFilters}>
+                  显示全部 ({devices.length})
+                </button>
+              </div>
+            )}
 
-        {tab === "network" && (
-          <NetworkProxyView
-            devices={devices}
-            aliases={aliases}
-            selectedSerials={selectedSerials}
-            proxies={proxies}
-            wifiPresets={wifiPresets}
-            onSaveProxies={handleSaveProxies}
-            onSaveWifiPresets={handleSaveWifiPresets}
-            onToast={showToast}
-          />
-        )}
+          {tab === "wall" && (
+            <WallView
+              devices={visibleDevices}
+              totalDeviceCount={devices.length}
+              filterSummary={filterSummary}
+              mirrorStates={mirrorStates}
+              aliases={aliases}
+              deviceIds={deviceIds}
+              groups={groups}
+              selectedSerials={visibleSelectedSerials}
+              focusedSerial={focusedSerial}
+              syncControl={syncControl}
+              streamBaseUrl={wsInfo.streamBaseUrl}
+              settings={settings}
+              phraseGroups={phraseGroups}
+              onToggleSync={() => setSyncControl((v) => !v)}
+              onToggleSelect={(serial) => {
+                setSelectedSerials((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(serial)) next.delete(serial);
+                  else next.add(serial);
+                  return next;
+                });
+              }}
+              onFocusDevice={handleFocusDevice}
+              onStartMirror={startMirror}
+              onStopMirror={stopMirror}
+              onSwitchToWifi={handleSwitchToWifi}
+              onSwitchToUsb={handleSwitchToUsb}
+              onApplyQuality={handleApplyQuality}
+              onUpdateSettings={handleUpdateSettings}
+              onReorderDevices={handleReorderDevices}
+              onResetFilters={handleResetFilters}
+              onOpenGroupModal={() => {
+                setGroupModalInitialId(activeGroupObj?.id ?? null);
+                setGroupModalOpen(true);
+              }}
+              onToast={showToast}
+            />
+          )}
 
-        {tab === "location" && (
-          <LocationView
-            devices={devices}
-            aliases={aliases}
-            selectedSerials={selectedSerials}
-            locations={locations}
-            savedRegions={savedRegions}
-            aiConfig={aiConfig}
-            onSaveLocations={handleSaveLocations}
-            onSaveRegions={handleSaveRegions}
-            onSaveAiConfig={handleSaveAiConfig}
-            onToast={showToast}
-          />
-        )}
+          {tab === "scripts" && (
+            <ScriptsView
+              devices={visibleDevices}
+              totalDeviceCount={devices.length}
+              filterSummary={filterSummary}
+              aliases={aliases}
+              deviceIds={deviceIds}
+              groups={groups}
+              selectedSerials={visibleSelectedSerials}
+              clusterInfo={clusterInfo}
+              scripts={scripts}
+              onSaveScripts={handleSaveScripts}
+              onResetFilters={handleResetFilters}
+              onToast={showToast}
+            />
+          )}
 
-        {tab === "phrases" && (
-          <PhrasesView
-            devices={devices}
-            selectedSerials={selectedSerials}
-            phraseGroups={phraseGroups}
-            clipboardLogs={clipboardLogs}
-            settings={settings}
-            onSavePhrases={handleSavePhrases}
-            onUpdateSettings={handleUpdateSettings}
-            onToast={showToast}
-          />
-        )}
+          {tab === "cluster" && (
+            <ClusterView
+              devices={visibleDevices}
+              aliases={aliases}
+              deviceIds={deviceIds}
+              clusterInfo={clusterInfo}
+              onRefreshCluster={refreshClusterInfo}
+              onClusterInfoUpdated={setClusterInfo}
+              onSaveDeviceIds={handleSaveDeviceIds}
+              onToast={showToast}
+            />
+          )}
 
-        {tab === "tasks" && (
-          <TasksView
-            tasks={tasks}
-            groups={groups}
-            selectedSerials={selectedSerials}
-            runningTaskIds={runningTaskIds}
-            taskLogs={taskLogs}
-            onSaveTasks={handleSaveTasks}
-            onToast={showToast}
-          />
-        )}
+          {tab === "batch" && (
+            <BatchOpsView
+              devices={visibleDevices}
+              selectedSerials={visibleSelectedSerials}
+              onToast={showToast}
+            />
+          )}
 
-        {tab === "api" && (
-          <ApiSettingsView
-            wsInfo={wsInfo}
-            envInfo={envInfo}
-            settings={settings}
-            onUpdateSettings={handleUpdateSettings}
-            onApplyAllQuality={handleApplyAllRunningQuality}
-            onToast={showToast}
-          />
-        )}
+          {tab === "network" && (
+            <NetworkProxyView
+              devices={visibleDevices}
+              aliases={aliases}
+              selectedSerials={visibleSelectedSerials}
+              proxies={proxies}
+              wifiPresets={wifiPresets}
+              onSaveProxies={handleSaveProxies}
+              onSaveWifiPresets={handleSaveWifiPresets}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "location" && (
+            <LocationView
+              devices={visibleDevices}
+              aliases={aliases}
+              selectedSerials={visibleSelectedSerials}
+              locations={locations}
+              savedRegions={savedRegions}
+              aiConfig={aiConfig}
+              onSaveLocations={handleSaveLocations}
+              onSaveRegions={handleSaveRegions}
+              onSaveAiConfig={handleSaveAiConfig}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "phrases" && (
+            <PhrasesView
+              devices={visibleDevices}
+              selectedSerials={visibleSelectedSerials}
+              phraseGroups={phraseGroups}
+              clipboardLogs={clipboardLogs}
+              settings={settings}
+              onSavePhrases={handleSavePhrases}
+              onUpdateSettings={handleUpdateSettings}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "tasks" && (
+            <TasksView
+              tasks={tasks}
+              groups={groups}
+              selectedSerials={visibleSelectedSerials}
+              runningTaskIds={runningTaskIds}
+              taskLogs={taskLogs}
+              onSaveTasks={handleSaveTasks}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "api" && (
+            <ApiSettingsView
+              wsInfo={wsInfo}
+              envInfo={envInfo}
+              settings={settings}
+              onUpdateSettings={handleUpdateSettings}
+              onApplyAllQuality={handleApplyAllRunningQuality}
+              onToast={showToast}
+            />
+          )}
+        </div>
       </div>
+
+      <GroupManagerModal
+        open={groupModalOpen}
+        initialGroupId={groupModalInitialId}
+        devices={orderedAllDevices}
+        aliases={aliases}
+        groups={groups}
+        selectedSerials={visibleSelectedSerials}
+        onSaveGroups={handleSaveGroups}
+        onSelectGroup={setActiveGroupId}
+        onBatchRename={handleBatchRename}
+        onClose={() => setGroupModalOpen(false)}
+        onToast={showToast}
+      />
 
       <AdbKeyModal
         open={keyModalOpen}
