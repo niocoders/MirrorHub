@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/scrcpy-server": "bin/scrcpy-server",
+      "resources/macos/adb": "bin/adb"
+    }
+  }
+}

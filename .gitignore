@@ -1,0 +1,27 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+release-windows/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Bundled third-party binaries (fetched automatically by scripts/fetch-binaries.mjs)
+src-tauri/resources/scrcpy-server
+src-tauri/resources/windows/*.exe
+src-tauri/resources/windows/*.dll
+src-tauri/resources/macos/adb
+src-tauri/resources/linux/adb
+
+# Sensitive files, keys, personal configs & logs
+.env
+.env.*
+*.log
+*.lnk
+*.pem
+*.key
+adbkey
+adbkey.pub
+store.json
+app-icon.png
+.DS_Store
+Thumbs.db

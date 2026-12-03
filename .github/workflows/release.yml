@@ -1,0 +1,114 @@
+name: Release Multi-OS Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+            fetch_platform: win
+            portable_win: true
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+            fetch_platform: mac
+            portable_win: false
+          - platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+            fetch_platform: mac
+            portable_win: false
+          - platform: ubuntu-22.04
+            args: ""
+            fetch_platform: linux
+            portable_win: false
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            unzip
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Fetch official adb and scrcpy-server binaries
+        run: node scripts/fetch-binaries.mjs --platform ${{ matrix.fetch_platform }}
+
+      - name: Build installers and upload to GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          releaseName: "MirrorHub ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          releaseBody: |
+            ## MirrorHub 跨平台安装包与便携版
+
+            - **Windows**: 提供 `.exe` (NSIS 中文安装版)、`.msi` 安装版以及 `MirrorHub-windows-x64-portable.zip` 免安装便携版
+            - **macOS**: 提供 Apple Silicon (`aarch64`) 与 Intel (`x64`) 两个原生 `.dmg` 安装镜像
+            - **Linux**: 提供 `.AppImage` 与 `.deb` 安装包
+
+            > 所有平台安装包均已自动内置官方 `adb` 与 `scrcpy-server v5.0.1`，下载即用。
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      - name: Package and upload Windows portable zip
+        if: matrix.portable_win
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          $dir = "portable-win64"
+          New-Item -ItemType Directory -Force "$dir\bin" | Out-Null
+          Copy-Item "src-tauri\target\release\mirrorhub.exe" "$dir\MirrorHub.exe" -Force
+          Copy-Item "src-tauri\resources\windows\adb.exe" "$dir\bin\" -Force
+          Copy-Item "src-tauri\resources\windows\AdbWinApi.dll" "$dir\bin\" -Force
+          Copy-Item "src-tauri\resources\windows\AdbWinUsbApi.dll" "$dir\bin\" -Force
+          Copy-Item "src-tauri\resources\scrcpy-server" "$dir\bin\" -Force
+          $zip = "MirrorHub-windows-x64-portable.zip"
+          Compress-Archive -Path "$dir\*" -DestinationPath $zip -Force
+          gh release upload $tag $zip --clobber

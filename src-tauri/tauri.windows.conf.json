@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/scrcpy-server": "bin/scrcpy-server",
+      "resources/windows/adb.exe": "bin/adb.exe",
+      "resources/windows/AdbWinApi.dll": "bin/AdbWinApi.dll",
+      "resources/windows/AdbWinUsbApi.dll": "bin/AdbWinUsbApi.dll"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

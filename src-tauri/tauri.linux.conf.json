@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "resources": {
+      "resources/scrcpy-server": "bin/scrcpy-server",
+      "resources/linux/adb": "bin/adb"
+    }
+  }
+}
