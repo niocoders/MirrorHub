@@ -46,15 +46,7 @@ async function download(url, dest) {
 function extractZip(zipPath, outDir) {
   fs.mkdirSync(outDir, { recursive: true });
   if (process.platform === "win32") {
-    execFileSync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-Command",
-        `Expand-Archive -Path '${zipPath.replace(/'/g, "''")}' -DestinationPath '${outDir.replace(/'/g, "''")}' -Force`,
-      ],
-      { stdio: "inherit" }
-    );
+    execFileSync("tar.exe", ["-xf", zipPath, "-C", outDir], { stdio: "inherit" });
   } else {
     execFileSync("unzip", ["-o", zipPath, "-d", outDir], { stdio: "inherit" });
   }
