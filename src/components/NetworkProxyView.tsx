@@ -391,6 +391,7 @@ export const NetworkProxyView: React.FC<NetworkProxyViewProps> = ({
           {
             ok: boolean;
             data?: {
+              method?: string;
               output: string;
               tcpipAddress?: string | null;
               status: { enabled: boolean; ssid: string; ip: string };
@@ -414,6 +415,7 @@ export const NetworkProxyView: React.FC<NetworkProxyViewProps> = ({
         if (item.ok && item.data) {
           okCount++;
           const st = item.data.status;
+          const methodTag = item.data.method === "adbjoinwifi" ? "Android 7–10 桥接" : "系统原生";
           nextRows[serial] = {
             enabled: st.enabled,
             ssid: st.ssid || ssid.trim(),
@@ -422,8 +424,8 @@ export const NetworkProxyView: React.FC<NetworkProxyViewProps> = ({
             note: item.data.tcpipAddress
               ? `已连 Wi-Fi 并开启无线 ADB (${item.data.tcpipAddress})`
               : st.ip
-              ? `已获取 IP ${st.ip}`
-              : item.data.output || "已下发连接指令（正在获取 IP）",
+              ? `已获取 IP ${st.ip} (${methodTag})`
+              : `已下发连接指令（${methodTag}，等待获取 IP）`,
           };
         } else {
           nextRows[serial] = {
@@ -772,7 +774,9 @@ export const NetworkProxyView: React.FC<NetworkProxyViewProps> = ({
               <div className="panel-card">
                 <h3>📶 一键批量连接 Wi-Fi</h3>
                 <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
-                  适用于 Android 10–15 主板机与真机：自动开启手机 Wi-Fi 并下发热点连接指令，随后自动回读每台设备获取到的 WLAN IP。
+                  全版本兼容 Android 7–15 主板机与真机：Android 10–15 优先使用原生 Wi-Fi 指令，Android 7–10（如 Note 8 等非 Root 主板机）自动通过
+                  <code style={{ margin: "0 3px" }}>adb-join-wifi</code>
+                  桥接连接（若设备未预装将自动安装），并自动回读每台设备的 SSID 与 WLAN IP。
                 </div>
 
                 {wifiPresets.length > 0 && (

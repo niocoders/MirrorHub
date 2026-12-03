@@ -10,14 +10,24 @@
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use serde_json::{json, Map, Value};
 use tauri::Manager;
-use tokio::sync::Semaphore;
+use tokio::process::Command;
+use tokio::sync::{Mutex, Semaphore};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const ADB_JOIN_WIFI_PKG: &str = "com.steinwurf.adbjoinwifi";
+const ADB_JOIN_WIFI_APK_URL: &str =
+    "https://github.com/steinwurf/adb-join-wifi/releases/download/1.0.1/adb-join-wifi.apk";
 
 use crate::adb::sh_quote;
 use crate::control::{self, ACTION_DOWN, ACTION_MOVE, ACTION_UP, POINTER_ID_FINGER};
@@ -208,35 +218,18 @@ fn persist_known_wifi(st: &St) {
     let _ = st.store.set("knownWifi", json!(addrs));
 }
 
-async fn query_wifi_info(st: &St, serial: &str) -> Value {
-    let out = st
-        .adb
-        .shell_timeout(
-            serial,
-            "cmd wifi status 2>/dev/null | head -n 6; echo '---IP---'; ip -f inet addr show wlan0 2>/dev/null | grep inet",
-            Duration::from_secs(10),
-        )
-        .await
-        .unwrap_or_default();
+/// Parse combined `dumpsys wifi` + `settings get global wifi_on` + `ip addr show wlan0` output.
+/// Works across Android 7–15 without requiring root (`Uid 2000` shell has read access to `dumpsys wifi`).
+fn parse_wifi_status_output(out: &str) -> (bool, String, String, String) {
+    let (wifi_part, after_wifi) = out.split_once("---WIFI_ON---").unwrap_or((out, ""));
+    let (wifi_on_part, ip_part) = if let Some((w, i)) = after_wifi.split_once("---IP---") {
+        (w, i)
+    } else if let Some((_, i)) = out.split_once("---IP---") {
+        ("", i)
+    } else {
+        (after_wifi, "")
+    };
 
-    let (wifi_part, ip_part) = out.split_once("---IP---").unwrap_or((&out, ""));
-    let enabled = wifi_part.contains("Wifi is enabled") || !ip_part.trim().is_empty();
-    let mut ssid = String::new();
-    for line in wifi_part.lines() {
-        if let Some(idx) = line.find("SSID:") {
-            let rest = &line[idx + 5..];
-            let val = rest.split(',').next().unwrap_or("").trim().trim_matches('"');
-            if val != "<unknown ssid>" {
-                ssid = val.to_string();
-            }
-            break;
-        }
-        if let Some(idx) = line.find("Wifi is connected to ") {
-            let val = line[idx + 21..].trim().trim_matches('"');
-            ssid = val.to_string();
-            break;
-        }
-    }
     let ip = ip_part
         .split_whitespace()
         .skip_while(|w| *w != "inet")
@@ -245,11 +238,291 @@ async fn query_wifi_info(st: &St, serial: &str) -> Value {
         .unwrap_or("")
         .to_string();
 
+    let wifi_lower = wifi_part.to_ascii_lowercase();
+    let enabled = if wifi_lower.contains("wi-fi is disabled") || wifi_lower.contains("wifi is disabled") {
+        !ip.is_empty()
+    } else if wifi_lower.contains("wi-fi is enabled") || wifi_lower.contains("wifi is enabled") {
+        true
+    } else {
+        matches!(wifi_on_part.trim(), "1" | "2") || !ip.is_empty()
+    };
+
+    let mut ssid = String::new();
+    for line in wifi_part.lines() {
+        let trimmed = line.trim();
+        let line_lower = trimmed.to_ascii_lowercase();
+        // Skip explicitly disconnected/scanning WifiInfo lines so stale SSIDs are not reported.
+        if line_lower.contains("supplicant state: disconnected")
+            || line_lower.contains("supplicant state: inactive")
+            || line_lower.contains("supplicant state: scanning")
+            || line_lower.contains("supplicant state: interface_disabled")
+        {
+            continue;
+        }
+        if let Some(idx) = trimmed.find("SSID:") {
+            let rest = &trimmed[idx + 5..];
+            let val = rest
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .trim();
+            if !val.is_empty()
+                && !val.eq_ignore_ascii_case("<unknown ssid>")
+                && !val.eq_ignore_ascii_case("null")
+                && val != "0x"
+            {
+                ssid = val.to_string();
+                break;
+            }
+        }
+        if let Some(idx) = trimmed.find("Wifi is connected to ") {
+            let val = trimmed[idx + 21..].trim().trim_matches('"').trim();
+            if !val.is_empty() && !val.eq_ignore_ascii_case("<unknown ssid>") {
+                ssid = val.to_string();
+                break;
+            }
+        }
+    }
+
+    let raw = wifi_part.trim().to_string();
+    (enabled, ssid, ip, raw)
+}
+
+fn is_wifi_permission_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("securityexception")
+        || lower.contains("security exception")
+        || lower.contains("does not have access")
+        || lower.contains("permission denied")
+        || lower.contains("unknown command")
+        || lower.contains("can't find service")
+}
+
+fn build_adb_join_wifi_cmd(ssid: &str, security: &str, password: &str) -> String {
+    let mut cmd = format!(
+        "am start -n {ADB_JOIN_WIFI_PKG}/.MainActivity -e ssid {}",
+        sh_quote(ssid)
+    );
+    match security {
+        "open" | "owe" => {}
+        "wep" => {
+            cmd.push_str(" -e password_type WEP -e password ");
+            cmd.push_str(&sh_quote(password));
+        }
+        _ => {
+            cmd.push_str(" -e password_type WPA -e password ");
+            cmd.push_str(&sh_quote(password));
+        }
+    }
+    cmd
+}
+
+async fn ensure_adb_join_wifi_apk(st: &St) -> Result<PathBuf> {
+    static DL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let lock = DL_LOCK.get_or_init(|| Mutex::new(()));
+
+    let cache_dir = st
+        .app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("cache");
+    let apk_path = cache_dir.join("adb-join-wifi.apk");
+
+    if apk_path.metadata().map(|m| m.len() > 10_000).unwrap_or(false) {
+        return Ok(apk_path);
+    }
+
+    let _guard = lock.lock().await;
+    if apk_path.metadata().map(|m| m.len() > 10_000).unwrap_or(false) {
+        return Ok(apk_path);
+    }
+
+    std::fs::create_dir_all(&cache_dir).context("创建缓存目录失败")?;
+    let part_path = cache_dir.join("adb-join-wifi.apk.part");
+    let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let mut cmd = Command::new(curl_bin);
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "45",
+        "-A",
+        "MirrorHub/1.0",
+        "-o",
+        part_path.to_string_lossy().as_ref(),
+        ADB_JOIN_WIFI_APK_URL,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = tokio::time::timeout(Duration::from_secs(50), cmd.output())
+        .await
+        .map_err(|_| anyhow!("下载 adb-join-wifi.apk 超时"))?
+        .with_context(|| format!("无法调用 {curl_bin}"))?;
+
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&part_path);
+        bail!(
+            "下载 adb-join-wifi.apk 失败: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+
+    let bytes = std::fs::read(&part_path).context("读取下载的 APK 失败")?;
+    if bytes.len() < 10_000 || &bytes[..2] != b"PK" {
+        let _ = std::fs::remove_file(&part_path);
+        bail!("下载的 adb-join-wifi.apk 文件无效");
+    }
+
+    let _ = std::fs::remove_file(&apk_path);
+    std::fs::rename(&part_path, &apk_path).context("保存 adb-join-wifi.apk 失败")?;
+    Ok(apk_path)
+}
+
+async fn connect_wifi_device(
+    st: &St,
+    serial: &str,
+    ssid: &str,
+    security: &str,
+    password: &str,
+    hidden: bool,
+) -> Result<(String, String)> {
+    // Turn on Wi-Fi using universal `svc wifi enable` (works on Android 6–15 without root).
+    let _ = st
+        .adb
+        .shell_timeout(
+            serial,
+            "svc wifi enable >/dev/null 2>&1 || cmd wifi set-wifi-enabled enabled >/dev/null 2>&1",
+            Duration::from_secs(10),
+        )
+        .await;
+
+    // Probe Android SDK level & pre-installed adb-join-wifi helper in a single shell call.
+    let probe = st
+        .adb
+        .shell_timeout(
+            serial,
+            &format!(
+                "echo SDK=$(getprop ro.build.version.sdk); echo PKG=$(pm path {ADB_JOIN_WIFI_PKG} 2>/dev/null)"
+            ),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap_or_default();
+
+    let mut sdk: u32 = 0;
+    let mut has_join_app = false;
+    for line in probe.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("SDK=") {
+            sdk = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("PKG=") {
+            if v.trim().starts_with("package:") {
+                has_join_app = true;
+            }
+        }
+    }
+
+    // Path A: Android 10+ (SDK >= 29) — try native `cmd wifi connect-network` first.
+    // On Android 9 and below (SDK <= 28), `cmd wifi` always throws `SecurityException: Uid 2000`.
+    if sdk >= 29 || sdk == 0 {
+        let mut native_cmd = format!(
+            "cmd wifi connect-network {} {}",
+            sh_quote(ssid),
+            sh_quote(security)
+        );
+        if security != "open" && security != "owe" {
+            native_cmd.push(' ');
+            native_cmd.push_str(&sh_quote(password));
+        }
+        if hidden {
+            native_cmd.push_str(" -h");
+        }
+
+        match st
+            .adb
+            .shell_timeout(serial, &native_cmd, Duration::from_secs(20))
+            .await
+        {
+            Ok(out) => {
+                let trimmed = out.trim();
+                if !is_wifi_permission_error(trimmed) {
+                    return Ok(("cmd_wifi".to_string(), trimmed.to_string()));
+                }
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                // If Android 11+ returned a genuine non-permission error and no helper exists, surface it.
+                if sdk >= 30 && !is_wifi_permission_error(&msg) && !has_join_app {
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    // Path B: Android 7–10 (or ROMs blocking `cmd wifi` for shell UID 2000) — use `com.steinwurf.adbjoinwifi`.
+    if !has_join_app {
+        let apk_path = ensure_adb_join_wifi_apk(st).await.map_err(|e| {
+            anyhow!(
+                "该设备为 Android SDK {sdk}，系统限制非 Root 使用 cmd wifi；自动下载 Wi-Fi 辅助组件失败: {e:#}"
+            )
+        })?;
+        let apk_str = apk_path.to_string_lossy().to_string();
+        let install_out = st
+            .adb
+            .run_timeout(Some(serial), &["install", "-r", apk_str.as_str()], Duration::from_secs(60))
+            .await
+            .map_err(|e| {
+                anyhow!("自动安装 Wi-Fi 辅助组件 ({ADB_JOIN_WIFI_PKG}) 失败: {e:#}")
+            })?;
+        if !install_out.contains("Success") {
+            bail!(
+                "自动安装 Wi-Fi 辅助组件 ({ADB_JOIN_WIFI_PKG}) 失败: {}",
+                install_out.trim()
+            );
+        }
+    }
+
+    let join_cmd = build_adb_join_wifi_cmd(ssid, security, password);
+    let out = st
+        .adb
+        .shell_timeout(serial, &join_cmd, Duration::from_secs(20))
+        .await?;
+    let trimmed = out.trim().to_string();
+    if trimmed.contains("Error:") || is_wifi_permission_error(&trimmed) {
+        bail!("通过 {ADB_JOIN_WIFI_PKG} 连接 Wi-Fi 失败: {trimmed}");
+    }
+    Ok(("adbjoinwifi".to_string(), trimmed))
+}
+
+async fn query_wifi_info(st: &St, serial: &str) -> Value {
+    let out = st
+        .adb
+        .shell_timeout(
+            serial,
+            "dumpsys wifi 2>/dev/null | grep -E 'Wi-Fi is|Wifi is|mWifiInfo' | head -n 8; \
+             echo '---WIFI_ON---'; \
+             settings get global wifi_on 2>/dev/null; \
+             echo '---IP---'; \
+             ip -f inet addr show wlan0 2>/dev/null | grep inet",
+            Duration::from_secs(12),
+        )
+        .await
+        .unwrap_or_default();
+
+    let (enabled, ssid, ip, raw) = parse_wifi_status_output(&out);
+
     json!({
         "enabled": enabled,
         "ssid": ssid,
         "ip": ip,
-        "raw": wifi_part.trim()
+        "raw": raw
     })
 }
 
@@ -955,9 +1228,9 @@ pub async fn dispatch(st: &St, req: Value) -> Result<Value> {
             let devices = resolve_devices(st, &req)?;
             let enabled = req.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
             let cmd = if enabled {
-                "cmd wifi set-wifi-enabled enabled 2>/dev/null || svc wifi enable"
+                "svc wifi enable 2>/dev/null || cmd wifi set-wifi-enabled enabled"
             } else {
-                "cmd wifi set-wifi-enabled disabled 2>/dev/null || svc wifi disable"
+                "svc wifi disable 2>/dev/null || cmd wifi set-wifi-enabled disabled"
             };
             Ok(for_each(devices, 16, |serial| {
                 let st = st.clone();
@@ -983,54 +1256,67 @@ pub async fn dispatch(st: &St, req: Value) -> Result<Value> {
                 bail!("加密 Wi-Fi 必须填写密码（若为无密码网络请选择 open）");
             }
 
-            let mut connect_cmd = format!(
-                "cmd wifi set-wifi-enabled enabled >/dev/null 2>&1 || svc wifi enable >/dev/null 2>&1; \
-                 cmd wifi connect-network {} {}",
-                sh_quote(&ssid),
-                sh_quote(&security)
-            );
-            if security != "open" && security != "owe" {
-                connect_cmd.push(' ');
-                connect_cmd.push_str(&sh_quote(&password));
-            }
-            if hidden {
-                connect_cmd.push_str(" -h");
-            }
-
-            Ok(for_each(devices, 12, |serial| {
+            let res = for_each(devices, 12, |serial| {
                 let st = st.clone();
-                let connect_cmd = connect_cmd.clone();
                 let ssid = ssid.clone();
+                let security = security.clone();
+                let password = password.clone();
                 async move {
-                    let out = st
-                        .adb
-                        .shell_timeout(&serial, &connect_cmd, Duration::from_secs(20))
-                        .await?;
-                    // Wait briefly for DHCP to finish so we can report the obtained IP & SSID.
-                    tokio::time::sleep(Duration::from_millis(2500)).await;
-                    let info = query_wifi_info(&st, &serial).await;
+                    let (method, out) =
+                        connect_wifi_device(&st, &serial, &ssid, &security, &password, hidden).await?;
+
+                    // Poll briefly for association & DHCP (exits immediately once SSID + IP are ready).
+                    let mut info = json!({ "enabled": true, "ssid": "", "ip": "", "raw": "" });
+                    for delay_ms in [2500u64, 2000, 2000] {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        info = query_wifi_info(&st, &serial).await;
+                        let cur_ssid = info.get("ssid").and_then(|v| v.as_str()).unwrap_or("");
+                        let cur_ip = info.get("ip").and_then(|v| v.as_str()).unwrap_or("");
+                        if cur_ssid == ssid && !cur_ip.is_empty() {
+                            break;
+                        }
+                    }
+
                     let mut tcpip_addr: Option<String> = None;
                     if enable_tcpip {
                         if let Some(ip) = info.get("ip").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                             let _ = st.adb.run(Some(&serial), &["tcpip", "5555"]).await;
-                            tokio::time::sleep(Duration::from_millis(1200)).await;
                             let addr = format!("{ip}:5555");
-                            let _ = st
-                                .adb
-                                .run_timeout::<&str>(None, &["connect", addr.as_str()], Duration::from_secs(8))
-                                .await;
-                            tcpip_addr = Some(addr);
+                            let mut connected = false;
+                            for attempt in 0..3 {
+                                tokio::time::sleep(Duration::from_millis(if attempt == 0 { 1500 } else { 1000 })).await;
+                                if let Ok(o) = st
+                                    .adb
+                                    .run_timeout::<&str>(None, &["connect", addr.as_str()], Duration::from_secs(6))
+                                    .await
+                                {
+                                    if o.contains("connected") {
+                                        connected = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if connected {
+                                let hw = st.registry.hw_for_serial(&serial);
+                                st.registry.remember_wifi(&hw, &addr);
+                                tcpip_addr = Some(addr);
+                            }
                         }
                     }
                     Ok(json!({
                         "requestedSsid": ssid,
-                        "output": out.trim(),
+                        "method": method,
+                        "output": out,
                         "status": info,
                         "tcpipAddress": tcpip_addr
                     }))
                 }
             })
-            .await)
+            .await;
+            if enable_tcpip {
+                persist_known_wifi(st);
+            }
+            Ok(res)
         }
         "wifistatus" => {
             let devices = resolve_devices(st, &req).unwrap_or_else(|_| st.registry.online_serials());
@@ -1089,5 +1375,73 @@ pub async fn dispatch(st: &St, req: Value) -> Result<Value> {
             Ok(json!("ok"))
         }
         other => bail!("未知 action: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_android9_dumpsys_wifi() {
+        let sample = "\
+Wi-Fi is enabled
+mWifiInfo: [SSID: Office_5G, BSSID: 00:11:22:33:44:55, MAC: 02:00:00:00:00:00, Supplicant state: COMPLETED, RSSI: -52]
+---WIFI_ON---
+1
+---IP---
+    inet 192.168.10.42/24 brd 192.168.10.255 scope global wlan0
+";
+        let (enabled, ssid, ip, _) = parse_wifi_status_output(sample);
+        assert!(enabled);
+        assert_eq!(ssid, "Office_5G");
+        assert_eq!(ip, "192.168.10.42");
+    }
+
+    #[test]
+    fn parse_android13_quoted_and_disconnected_wifi() {
+        let sample = "\
+Wi-Fi is enabled
+mWifiInfo SSID: \"Lab_WiFi\", BSSID: aa:bb:cc:dd:ee:ff, Supplicant state: COMPLETED
+---WIFI_ON---
+1
+---IP---
+    inet 10.0.0.88/24 scope global wlan0
+";
+        let (enabled, ssid, ip, _) = parse_wifi_status_output(sample);
+        assert!(enabled);
+        assert_eq!(ssid, "Lab_WiFi");
+        assert_eq!(ip, "10.0.0.88");
+
+        let disabled = "\
+Wi-Fi is disabled
+mWifiInfo: [SSID: <unknown ssid>, Supplicant state: DISCONNECTED]
+---WIFI_ON---
+0
+---IP---
+";
+        let (en2, ssid2, ip2, _) = parse_wifi_status_output(disabled);
+        assert!(!en2);
+        assert!(ssid2.is_empty());
+        assert!(ip2.is_empty());
+    }
+
+    #[test]
+    fn build_adb_join_wifi_variants() {
+        let wpa = build_adb_join_wifi_cmd("My Net 5G", "wpa2", "p@ss'123");
+        assert!(wpa.contains("com.steinwurf.adbjoinwifi/.MainActivity"));
+        assert!(wpa.contains("-e ssid 'My Net 5G'"));
+        assert!(wpa.contains("-e password_type WPA -e password 'p@ss'\\''123'"));
+
+        let open = build_adb_join_wifi_cmd("Guest", "open", "");
+        assert!(!open.contains("password_type"));
+        assert!(open.ends_with("-e ssid 'Guest'"));
+    }
+
+    #[test]
+    fn detect_uid2000_wifi_security_exception() {
+        let err = "Security exception: Uid 2000 does not have access to wifi commands";
+        assert!(is_wifi_permission_error(err));
+        assert!(!is_wifi_permission_error("Connection succeeded"));
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "mirrorhub"
-version = "0.2.0"
+version = "0.2.1"
 description = "MirrorHub - Android 多设备投屏群控"
 edition = "2021"
 
