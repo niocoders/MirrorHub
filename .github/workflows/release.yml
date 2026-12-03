@@ -10,14 +10,6 @@ on:
         description: "Release tag (e.g. v0.1.0)"
         required: true
         default: "v0.1.0"
-      target_os:
-        description: "Build target OS (all / windows)"
-        required: false
-        default: "all"
-        type: choice
-        options:
-          - all
-          - windows
 
 permissions:
   contents: write
@@ -46,7 +38,6 @@ jobs:
             portable_win: false
 
     runs-on: ${{ matrix.platform }}
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_os != 'windows' || matrix.platform == 'windows-latest' }}
 
     steps:
       - name: Checkout repository
